@@ -146,6 +146,139 @@ The library runs inside the host process. Create one `lug.Env` per plugin when
 plugins need separate global state, and expose only the editor APIs each plugin
 should call with `Bind` and `Expose`.
 
+## Network and data libraries
+
+Next to Lua's own library, `lug.New()` installs `json`, `http`, `base64` and
+`url`, which is what a script that talks to an API — a model provider, a
+webhook, a token endpoint — needs. They are ordinary globals; a host that does
+not want scripts on the network removes one:
+
+```go
+env.Set("http", lug.Nil) // this environment cannot make requests
+```
+
+### `json`
+
+```lua
+local text = json.encode{ model = "gpt", stream = true, tools = json.array() }
+-- {"model":"gpt","stream":true,"tools":[]}
+local payload = json.decode(text)
+print(payload.model, payload.stream)
+```
+
+- A table with a dense 1-based array part encodes as a JSON array, string keys
+  as an object (in insertion order), and an empty table as `{}`. `json.array()`
+  — or `json.array(t)`, which marks `t` — makes a table an array, so an empty
+  one stays `[]`.
+- `json.null` is JSON's null, distinct from Lua's `nil` (which means the field
+  is absent): `json.decode` yields it for `null`, `json.encode` turns it back
+  into `null`, and `value == json.null` tests for it.
+- Numbers are `float64` and must be finite. A table that mixes array items and
+  string keys, a sparse table, a self-containing table, and functions or
+  userdata all raise an error that names the value.
+- `json.decode` raises a Lua error with the line and column of bad input.
+
+### `http`
+
+`http.request` performs a buffered request and returns the response as a table:
+
+```lua
+local res = http.request{
+  url = "https://api.example.com/v1/chat/completions",
+  headers = { Authorization = "Bearer " .. key },
+  json = { model = "m", stream = false, messages = messages },
+  timeout = 30,
+}
+if res.status ~= 200 then error(res.status_text .. ": " .. res.body) end
+local reply = json.decode(res.body)
+```
+
+- `options`: `url` (required); `method` (default `GET`, or `POST` once a body is
+  given); `headers`, a table of strings; `body` (a string) or `json` (a Lua
+  value, encoded, with `content-type: application/json` added when the headers
+  set none); `timeout` in seconds (default 60).
+- The result holds `status` (a number), `status_text` and `headers`. Header
+  names are stored lowercased and looked up case-insensitively, so
+  `res.headers["Content-Type"]` and `res.headers["content-type"]` are the same
+  entry. A status above 299 is a response, not an error: only transport
+  failures, bad options and cancellation raise.
+
+`http.open` returns the response before its body is read, for streams such as
+model output:
+
+```lua
+local res = http.open{ url = url, headers = headers, json = body }
+for event in res:sse() do
+  if event.data == "[DONE]" then break end
+  local chunk = json.decode(event.data)
+  emit{ content = chunk.choices[1].delta.content }
+end
+res:close() -- an early break releases the connection
+```
+
+The response table carries `status`, `status_text` and `headers`, and these
+methods (callable as `res:read()` or `res.read()`):
+
+| Method | Does |
+| --- | --- |
+| `res:read()` | read the rest of the body as a string (`""` after the end) |
+| `res:read(n)` | read up to `n` bytes (`""` after the end) |
+| `res:lines()` | iterate over the body's lines, line endings stripped |
+| `res:sse()` | iterate over Server-Sent Events, each `{event, data, id?}` |
+| `res:close()` | release the connection before the body ends |
+
+The iterators release the body at the end of the stream; a script that breaks
+out early calls `res:close()`. Reading after an early close raises instead of
+looking like an empty body.
+
+`http.sse` is the common case in one call: it opens the stream, checks the
+status and content type, and calls `on_event` for every event until the stream
+ends or the callback returns `false`:
+
+```lua
+http.sse({ url = url, headers = headers, json = body }, function(event)
+  if event.data == "[DONE]" then return false end
+  local chunk = json.decode(event.data)
+  ...
+  return true
+end)
+```
+
+A non-2xx status, or a content type other than `text/event-stream`, raises with
+a snippet of the body — what a wrong URL or a bad key usually answers with.
+Event parsing follows the EventSource rules: a blank line ends an event,
+multi-line `data:` joins with `\n`, `event:`/`id:`/comments (`:`) are handled,
+and an event still pending at end of stream is dispatched rather than dropped.
+An unnamed event is `"message"`.
+
+### `base64` and `url`
+
+| Function | Does |
+| --- | --- |
+| `base64.encode(s)` / `base64.decode(s)` | standard alphabet, padded; decode takes unpadded input and ignores line breaks |
+| `base64.url_encode(s)` / `base64.url_decode(s)` | URL-safe alphabet, unpadded (data URLs, JWTs) |
+| `url.escape(s)` / `url.unescape(s)` | percent-encode/decode with a space as `%20` (path segments, values) |
+| `url.query_escape(s)` / `url.query_unescape(s)` | form encoding with a space as `+` |
+| `url.query(t)` | table to query string: `{a = "1", list = {"x", "y"}}` is `a=1&list=x&list=y`; keys sorted |
+| `url.parse(s)` | `{scheme, host, port, path, query, fragment, user}` |
+| `url.parse_query(s)` | query string to a table of decoded values (a repeated key keeps its last) |
+
+### Cancellation
+
+Blocking calls follow the environment's context, which a host sets before
+entering Lua:
+
+```go
+ctx, cancel := context.WithCancel(context.Background())
+defer cancel()
+env.SetContext(ctx) // returns the previous context, to restore afterwards
+```
+
+Cancelling the context aborts an in-flight request or stream: the blocked Lua
+call returns an error (a `pcall` catches it) and the response body stops. The
+`Env` is single-goroutine, so call `SetContext` between calls, not from another
+goroutine.
+
 ## What is supported
 
 The whole language: `if`/`while`/`repeat`/numeric and generic `for`, `goto` and
@@ -158,8 +291,8 @@ Standard library: `print`, `type`, `tostring`, `tonumber`, `error`, `pcall`,
 `xpcall`, `assert`, `select`, `next`, `pairs`, `ipairs`, `rawget`, `rawset`,
 `rawequal`, `rawlen`, `setmetatable`, `getmetatable`, `collectgarbage`, `load`,
 `loadfile`, `dofile`; `string` (including a full pattern matcher and `format`),
-`table`, `math`, `os` (time/date/clock/difftime/getenv/exit/remove/rename),
-`io.write`, `coroutine`.
+`table`, `math`, `os` (time/date/clock/difftime/getenv), `io.write`,
+`coroutine`; plus `json`, `http`, `base64` and `url`.
 
 ### Numbers
 
@@ -245,6 +378,9 @@ creates a GitHub Release with generated notes.
   chunks only, not reader functions.
 - Error messages carry no line numbers.
 - No `_ENV`/`setfenv` rebinding.
+- A running Lua call cannot be interrupted: the `http` library follows the
+  environment's context, but a pure Lua loop runs until it returns.
+- `io` has only `io.write`; there are no file handles.
 
 ## License
 

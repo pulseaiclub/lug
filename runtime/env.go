@@ -1,5 +1,7 @@
 package runtime
 
+import "context"
+
 // Env is a Lua environment: a globals table plus the string library used for
 // string indexing ("abc":upper()). Environments are independent; create one
 // per Lua state. A single Env must be used from one goroutine at a time
@@ -8,6 +10,27 @@ package runtime
 type Env struct {
 	globals *Table
 	strlib  *Table
+	ctx     context.Context
+}
+
+// Context returns the environment's context. It is context.Background unless
+// the host called SetContext. Blocking library calls (the http library) follow
+// it, so cancelling the context aborts them.
+func (e *Env) Context() context.Context {
+	if e.ctx == nil {
+		return context.Background()
+	}
+	return e.ctx
+}
+
+// SetContext sets the environment's context and returns the previous one, so a
+// host can save and restore it around a call. A nil ctx means
+// context.Background. The Env is single-goroutine: call this between calls,
+// on the goroutine that runs Lua, not from another goroutine.
+func (e *Env) SetContext(ctx context.Context) (prev context.Context) {
+	prev = e.ctx
+	e.ctx = ctx
+	return prev
 }
 
 // installers register standard library pieces into new Envs. Each lib file
