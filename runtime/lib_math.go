@@ -10,8 +10,6 @@ import (
 // coroutines), so math.randomseed can replace it wholesale.
 var mathRand = rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
 
-func init() { installers = append(installers, installMath) }
-
 // mathNum coerces args[i] to a float64 for the math library. Numbers and
 // numeric strings are accepted; anything else raises the standard
 // "bad argument" error.

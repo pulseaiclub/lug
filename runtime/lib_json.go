@@ -12,8 +12,6 @@ import (
 	"unicode/utf8"
 )
 
-func init() { installers = append(installers, installJSON) }
-
 // jsonNull is the value behind json.null: JSON's null, distinct from Lua's
 // nil, which means the field is absent. It is a single shared userdata, so
 // json.null == json.null holds and the encoder recognises it.

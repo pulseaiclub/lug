@@ -31,6 +31,15 @@ type Value = runtime.Value
 // Env is a Lua environment (globals + standard library).
 type Env = runtime.Env
 
+// Library installs one library into an environment.
+type Library = runtime.Library
+
+// LoaderFunc compiles source for Lua's load, loadfile and dofile functions.
+type LoaderFunc = runtime.LoaderFunc
+
+// EnvOptions controls environment construction.
+type EnvOptions = runtime.EnvOptions
+
 // Fn is the signature of every Lua callable.
 type Fn = runtime.Fn
 
@@ -69,6 +78,39 @@ func NewTable() *Table { return runtime.NewTable() }
 
 // New creates an environment with the full standard library installed.
 func New() *Env { return runtime.New() }
+
+// NewCore creates an environment without standard libraries or a loader.
+func NewCore() *Env { return runtime.NewCore() }
+
+// NewWithLibraries creates an environment with exactly the supplied libraries.
+func NewWithLibraries(libs ...Library) *Env { return runtime.NewWithLibraries(libs...) }
+
+// NewWithLoader creates a full environment using loader for Lua-level loading.
+func NewWithLoader(loader LoaderFunc) *Env { return runtime.NewWithLoader(loader) }
+
+// NewWithOptions creates an environment from an explicit library list and
+// loader. Use DefaultLibraries to start from the standard set.
+func NewWithOptions(opts EnvOptions) *Env { return runtime.NewWithOptions(opts) }
+
+// DefaultLibraries returns the libraries installed by New, in initialization
+// order. The returned slice is independent and may be changed by the caller.
+func DefaultLibraries() []Library { return runtime.DefaultLibraries() }
+
+// Standard library installers. They can be passed to NewWithLibraries or
+// combined with DefaultLibraries in a custom environment.
+func BaseLibrary(env *Env)      { runtime.BaseLibrary(env) }
+func StringLibrary(env *Env)    { runtime.StringLibrary(env) }
+func TableLibrary(env *Env)     { runtime.TableLibrary(env) }
+func MathLibrary(env *Env)      { runtime.MathLibrary(env) }
+func OSLibrary(env *Env)        { runtime.OSLibrary(env) }
+func IOLibrary(env *Env)        { runtime.IOLibrary(env) }
+func CoroutineLibrary(env *Env) { runtime.CoroutineLibrary(env) }
+func LoadLibrary(env *Env)      { runtime.LoadLibrary(env) }
+func PackageLibrary(env *Env)   { runtime.PackageLibrary(env) }
+func JSONLibrary(env *Env)      { runtime.JSONLibrary(env) }
+func HTTPLibrary(env *Env)      { runtime.HTTPLibrary(env) }
+func Base64Library(env *Env)    { runtime.Base64Library(env) }
+func URLLibrary(env *Env)       { runtime.URLLibrary(env) }
 
 // Bind exposes a Go function to Lua under a global name. The function is
 // wrapped once at bind time; the call path is reflection-free afterwards

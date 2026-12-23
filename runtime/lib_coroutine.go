@@ -139,8 +139,6 @@ func setCurrentCoroutine(env *Env, co *Coroutine) *Coroutine {
 	return prev
 }
 
-func init() { installers = append(installers, installCoroutine) }
-
 // installCoroutine registers the global "coroutine" table.
 func installCoroutine(e *Env) {
 	lib := NewTable()

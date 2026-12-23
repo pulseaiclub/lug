@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-func init() { installers = append(installers, installURL) }
-
 // installURL registers the "url" library: percent-encoding for path segments
 // (escape/unescape) and for form/query strings (query_escape/query_unescape),
 // building a query string from a table (query), and splitting a URL or a query

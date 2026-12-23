@@ -11,8 +11,6 @@ import (
 // osStart is the process-start proxy used by os.clock.
 var osStart = time.Now()
 
-func init() { installers = append(installers, installOS) }
-
 // osNum coerces args[i] to a float64 (numbers and numeric strings).
 func osNum(name string, args []Value, i int) float64 {
 	v := Arg(args, i)

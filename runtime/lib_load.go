@@ -22,16 +22,15 @@ func InstallLoader(f LoaderFunc) { loader = f }
 // HasLoader reports whether a run-time compiler is installed.
 func HasLoader() bool { return loader != nil }
 
-func init() { installers = append(installers, installLoad) }
-
 // installLoad registers the run-time loaders when a compiler is available.
 func installLoad(e *Env) {
-	if loader == nil {
+	if e.loader == nil {
 		return
 	}
 	reg(e, "load", baseLoad)
 	reg(e, "loadfile", baseLoadFile)
 	reg(e, "dofile", baseDoFile)
+	installPackage(e)
 }
 
 // baseLoad implements load(chunk [, chunkname]) for string chunks.
@@ -44,7 +43,7 @@ func baseLoad(env *Env, args []Value) []Value {
 	if n, ok := strOf(Arg(args, 1)); ok {
 		name = n
 	}
-	fn, err := loader(src, name)
+	fn, err := env.loader(src, name)
 	if err != nil {
 		return []Value{Nil, String(err.Error())}
 	}
@@ -79,7 +78,7 @@ func loadFile(env *Env, args []Value) (Value, error) {
 	if err != nil {
 		return Nil, err
 	}
-	fn, err := loader(string(data), "@"+path)
+	fn, err := env.loader(string(data), "@"+path)
 	if err != nil {
 		return Nil, err
 	}

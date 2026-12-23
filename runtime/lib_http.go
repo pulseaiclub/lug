@@ -14,8 +14,6 @@ import (
 	"time"
 )
 
-func init() { installers = append(installers, installHTTP) }
-
 // installHTTP registers the "http" library: a buffered request (http.request),
 // a streaming response (http.open, whose response reads chunks with read,
 // lines or sse), and a Server-Sent Events convenience (http.sse) for streaming

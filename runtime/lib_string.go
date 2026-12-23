@@ -4,10 +4,9 @@ import (
 	"strings"
 )
 
-func init() { installers = append(installers, installString) }
-
 func installString(e *Env) {
 	s := e.strlib
+	e.Set("string", TableVal(s))
 	reg := func(name string, fn Fn) { s.Set(String(name), NewClosure(fn, "string."+name)) }
 	reg("len", strLen)
 	reg("sub", strSub)

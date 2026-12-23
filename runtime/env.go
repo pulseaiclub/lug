@@ -2,6 +2,16 @@ package runtime
 
 import "context"
 
+// Library installs one library into an environment.
+type Library func(*Env)
+
+// EnvOptions controls environment construction. Libraries are installed in the
+// order given. A nil Loader disables the load/loadfile/dofile library.
+type EnvOptions struct {
+	Libraries []Library
+	Loader    LoaderFunc
+}
+
 // Env is a Lua environment: a globals table plus the string library used for
 // string indexing ("abc":upper()). Environments are independent; create one
 // per Lua state. A single Env must be used from one goroutine at a time
@@ -11,6 +21,7 @@ type Env struct {
 	globals *Table
 	strlib  *Table
 	ctx     context.Context
+	loader  LoaderFunc
 }
 
 // Context returns the environment's context. It is context.Background unless
@@ -33,17 +44,41 @@ func (e *Env) SetContext(ctx context.Context) (prev context.Context) {
 	return prev
 }
 
-// installers register standard library pieces into new Envs. Each lib file
-// appends to it from its own init function.
-var installers []func(*Env)
-
-// New creates an Env with the full standard library installed.
+// New creates an Env with the full standard library installed. It keeps the
+// process-wide loader compatibility behavior used by older callers.
 func New() *Env {
-	e := &Env{globals: NewTable()}
+	return NewWithOptions(EnvOptions{
+		Libraries: DefaultLibraries(),
+		Loader:    loader,
+	})
+}
+
+// NewCore creates an environment without standard libraries or a loader.
+func NewCore() *Env { return NewWithOptions(EnvOptions{}) }
+
+// NewWithLibraries creates an environment with exactly the supplied libraries.
+// The process-wide loader is used when LoadLibrary is among the libraries.
+func NewWithLibraries(libs ...Library) *Env {
+	return NewWithOptions(EnvOptions{Libraries: libs, Loader: loader})
+}
+
+// NewWithLoader creates a full environment using loader for Lua-level loading.
+func NewWithLoader(loader LoaderFunc) *Env {
+	return NewWithOptions(EnvOptions{
+		Libraries: DefaultLibraries(),
+		Loader:    loader,
+	})
+}
+
+// NewWithOptions creates an environment from an explicit library list. The
+// options and library list are not retained after this function returns.
+func NewWithOptions(opts EnvOptions) *Env {
+	e := &Env{globals: NewTable(), loader: opts.Loader}
 	e.strlib = NewTable()
-	e.Set("string", TableVal(e.strlib))
-	for _, f := range installers {
-		f(e)
+	for _, f := range opts.Libraries {
+		if f != nil {
+			f(e)
+		}
 	}
 	return e
 }

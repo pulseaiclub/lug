@@ -2,8 +2,6 @@ package runtime
 
 import "os"
 
-func init() { installers = append(installers, installIO) }
-
 // installIO installs a minimal io library (stdout writing). Reading and
 // file operations are intentionally omitted; scripts use print/io.write.
 func installIO(e *Env) {

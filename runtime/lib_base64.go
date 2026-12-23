@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-func init() { installers = append(installers, installBase64) }
-
 // installBase64 registers the "base64" library: the standard padded alphabet
 // (encode/decode) and the URL-safe unpadded one (url_encode/url_decode), the
 // pair used in data URLs, JWTs and query parameters.

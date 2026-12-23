@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-func init() { installers = append(installers, installBase) }
-
 // reg registers fn as a global.
 func reg(e *Env, name string, fn Fn) { e.Set(name, NewClosure(fn, name)) }
 

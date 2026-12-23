@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-func init() { installers = append(installers, installTable) }
-
 // tableArg returns args[i] as a *Table or raises the standard "bad argument"
 // error.
 func tableArg(name string, args []Value, i int) *Table {

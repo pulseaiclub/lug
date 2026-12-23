@@ -127,16 +127,47 @@ may take any number of parameters of any types, and Go's type sets cannot expres
 `example_test.go` holds runnable examples for `Bind`, `Expose` and `Script`;
 `go test` checks their output, so they cannot drift.
 
-## Loading scripts from Lua
+## Loading scripts and modules from Lua
 
-Importing `lug` links the interpreter, which also installs Lua's own loaders:
+Importing `lug` links the interpreter, which installs `load`, `loadfile`,
+`dofile` and `require`:
 
 ```lua
 local chunk = load("return 6 * 7")     -- nil, message on a syntax error
 print(chunk())                          --> 42
 print(dofile("scripts/other.lua"))      -- runs a file, returns its results
 print(loadfile("scripts/other.lua"))    -- compiles, does not run
+local other = require("scripts.other") -- loads scripts/other.lua once
 ```
+
+`require(name)` uses `package.preload` first, then searches `package.path`.
+The default path is `./?.lua;./?/init.lua`. Dots in a module name become path
+separators. The first value returned by a module is cached in
+`package.loaded[name]`; a module with no return value is cached as `true`.
+
+```lua
+-- lib/mathx.lua
+local M = {}
+function M.add(a, b) return a + b end
+return M
+```
+
+```lua
+package.path = "./lib/?.lua;" .. package.path
+local mathx = require("mathx")
+return mathx.add(20, 22)
+```
+
+Go can provide an in-memory module through `package.preload`:
+
+```go
+lug.Bind(env, "install_mathx", func() {
+	// The Lua side can assign package.preload.mathx directly as well.
+})
+```
+
+For a custom environment, include `LoadLibrary`; it installs `load`,
+`loadfile`, `dofile`, `package` and `require` when a loader is available.
 
 `examples/embed` is a complete plugin host: it walks a directory, gives every
 script its own environment, calls `on_load` / `on_tick` / `on_unload` hooks, and
@@ -374,7 +405,7 @@ creates a GitHub Release with generated notes.
 - `coroutine.yield` cannot cross a Go stack frame: a Go function called from Lua
   cannot yield. Coroutines are goroutine-backed, so yielding through nested Lua
   calls works.
-- No `require`, no `package` loader, no debug library. `load` accepts string
+- No debug library. `load` accepts string
   chunks only, not reader functions.
 - Error messages carry no line numbers.
 - No `_ENV`/`setfenv` rebinding.
