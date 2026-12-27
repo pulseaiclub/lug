@@ -282,6 +282,9 @@ multi-line `data:` joins with `\n`, `event:`/`id:`/comments (`:`) are handled,
 and an event still pending at end of stream is dispatched rather than dropped.
 An unnamed event is `"message"`.
 
+`examples/http` runs all of this against a local server the host starts, so it
+works offline: `go run ./examples/http`.
+
 ### `base64` and `url`
 
 | Function | Does |
@@ -361,6 +364,7 @@ internal/parser        recursive-descent parser with precedence climbing
 internal/interp        the interpreter: AST -> values
 runtime/               values, tables, closures, metatables, stdlib, coroutines
 examples/embed         run-time plugin host with per-script environments
+examples/http          the http library against a local server
 ```
 
 Only the root package, `runtime` and the `examples` are public API; everything
