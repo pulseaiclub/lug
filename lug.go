@@ -109,6 +109,7 @@ func LoadLibrary(env *Env)      { runtime.LoadLibrary(env) }
 func PackageLibrary(env *Env)   { runtime.PackageLibrary(env) }
 func JSONLibrary(env *Env)      { runtime.JSONLibrary(env) }
 func HTTPLibrary(env *Env)      { runtime.HTTPLibrary(env) }
+func PkgLibrary(env *Env)       { runtime.PkgLibrary(env) }
 func Base64Library(env *Env)    { runtime.Base64Library(env) }
 func URLLibrary(env *Env)       { runtime.URLLibrary(env) }
 func UTF8Library(env *Env)      { runtime.UTF8Library(env) }

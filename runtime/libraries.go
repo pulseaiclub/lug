@@ -14,6 +14,7 @@ func LoadLibrary(e *Env)      { installLoad(e) }
 func PackageLibrary(e *Env)   { installPackage(e) }
 func JSONLibrary(e *Env)      { installJSON(e) }
 func HTTPLibrary(e *Env)      { installHTTP(e) }
+func PkgLibrary(e *Env)       { installPkg(e) }
 func Base64Library(e *Env)    { installBase64(e) }
 func URLLibrary(e *Env)       { installURL(e) }
 func UTF8Library(e *Env)      { installUTF8(e) }
@@ -36,6 +37,7 @@ func DefaultLibraries() []Library {
 		LoadLibrary,
 		JSONLibrary,
 		HTTPLibrary,
+		PkgLibrary,
 		Base64Library,
 		URLLibrary,
 		UTF8Library,
