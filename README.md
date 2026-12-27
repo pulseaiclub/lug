@@ -140,10 +140,71 @@ print(loadfile("scripts/other.lua"))    -- compiles, does not run
 local other = require("scripts.other") -- loads scripts/other.lua once
 ```
 
-`require(name)` uses `package.preload` first, then searches `package.path`.
-The default path is `./?.lua;./?/init.lua`. Dots in a module name become path
-separators. The first value returned by a module is cached in
-`package.loaded[name]`; a module with no return value is cached as `true`.
+`require(name)` walks `package.searchers`: the `package.preload` table first,
+then `package.path`. The default path is `./?.lua;./?/init.lua`. Dots in a
+module name become path separators. The first value returned by a module is
+cached in `package.loaded[name]`; a module with no return value is cached as
+`true`.
+
+## Packages
+
+The `pkg` library installs packages written for lug while a script runs, so
+a plugin carries its own dependencies. Packages come from a git remote or an
+archive (zip / tar.gz; a local path works the same way and is the dev loop):
+
+```lua
+pkg.add{ url = "github:you/my-plugin", tag = "v1.0.0" }   -- needs the git binary
+pkg.add{ url = "git+https://example.com/repo.git", branch = "main" }
+pkg.add{ url = "https://example.com/lib-1.2.zip" }        -- zip / tar.gz
+pkg.add{ url = "/home/you/work/my-plugin", tag = "v1.0.0" } -- dev loop
+
+local plugin = require("my-plugin")   -- requireable on the very next line
+```
+
+A package is a repository with a rockspec at its root (name, version,
+dependencies, build) and its modules under `src/` — `examples/publish-plugin`
+scaffolds one. Every package declares `lug >= x.y`, checked against the
+running lug's version at install time and never fetched; a plugin needing a
+newer dialect refuses on an older lug. Packages that carry no lug dependency
+(or declare a `lua` interpreter dependency instead, luarocks-style) are
+refused — lug installs only packages written for lug. Native code (C modules,
+`make`/`cmake` backends) is refused the same way.
+
+Dependency constraints follow the LuaRocks syntax (`>=`, `>`, `<=`, `<`,
+`==`, `~=`, `~>`; comma-separate for a range). String dependencies resolve
+against what is already installed; table dependencies carry their own source:
+
+```lua
+dependencies = {
+   "lug >= 0.1",
+   mathx = { url = "github:you/mathx", tag = "v1.1.0-1" },
+}
+```
+
+Everything lands in one install tree per project, `<cwd>/.lug` by default,
+with a `lug.lock` beside it recording exact versions, sources, hashes and
+dependency edges — reproducible, and the basis for pruning:
+
+```lua
+pkg.list()                       -- { myplugin = "1.0.0-1" }
+pkg.remove("myplugin")           -- refuses while another package needs it
+pkg.root("/path/to/tree")        -- default <cwd>/.lug
+pkg.path()                       -- rebuild package.path from the tree
+```
+
+`pkg.remove` prunes the removed entrypoint's now-orphaned dependencies but
+keeps anything another package still needs. Every installed package exposes
+its modules through `package.path`, so `require` sees them immediately.
+
+A host that must not let scripts install packages removes the global, like
+any other network-touching one:
+
+```go
+env.Set("pkg", lug.Nil) // this environment cannot install packages
+```
+
+`examples/publish-plugin` scaffolds, publishes and consumes a plugin:
+`go run ./examples/publish-plugin`.
 
 ```lua
 -- lib/mathx.lua
@@ -175,7 +236,8 @@ keeps a broken script from affecting the others.
 
 The library runs inside the host process. Create one `lug.Env` per plugin when
 plugins need separate global state, and expose only the editor APIs each plugin
-should call with `Bind` and `Expose`.
+should call with `Bind` and `Expose`. A plugin that needs third-party code
+declares it with the package manager (see "Packages" below).
 
 ## Beyond the standard library
 
@@ -368,8 +430,8 @@ and the binary `string.pack`/`string.unpack`/`string.packsize`), `table`,
 `seek`, `flush`, `close`, and `io.lines`, `io.read`, `io.write`, `io.input`,
 `io.output`, `io.tmpfile`), `coroutine`, `utf8` (`char`, `codepoint`, `len`,
 `offset`, `charpattern`, with Lua's 1-6 byte sequence widths), and
-`debug.traceback`; plus `json`, `http`, `base64`, `url`, `crypto`, `hex` and
-`time`.
+`debug.traceback`; plus `json`, `http`, `base64`, `url`, `crypto`, `hex`,
+`time` and `pkg` (the package manager).
 
 `debug.traceback([message [, level]])` reports the running call chain —
 function names, the chunk they came from and the line of each call — which is
@@ -415,9 +477,11 @@ internal/lexer         Lua 5.4 lexer
 internal/ast           surface AST
 internal/parser        recursive-descent parser with precedence climbing
 internal/interp        the interpreter: AST -> values
+internal/pkgmgr        the package manager engine (registry, resolver, install tree)
 runtime/               values, tables, closures, metatables, stdlib, coroutines
 examples/embed         run-time plugin host with per-script environments
 examples/http          the http library against a local server
+examples/publish-plugin  scaffold, publish (git + tag) and consume a plugin
 examples/stdlib        tour of the new standard-library pieces
 examples/files         the io library's file handles in a scratch directory
 examples/webhook       HMAC-SHA256 verification with crypto, hex and time
@@ -473,6 +537,8 @@ creates a GitHub Release with generated notes.
   follow the environment's context, but a pure Lua loop runs until it returns.
 - File handles have no finalizers: a script that opens files must close them
   (the `io.lines` iterator closes its file at the end of input).
+- The package manager installs pure-Lua packages only; rocks with C modules
+  or `make`/`cmake` backends are refused.
 - `string.pack`/`string.unpack` accept integer widths of 1-8 bytes, since wider
   values cannot round-trip through a `float64` number.
 
