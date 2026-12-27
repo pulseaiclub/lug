@@ -1,0 +1,98 @@
+package runtime
+
+// The interpreter's call chain, kept per Env so debug.traceback can report
+// the interpreted functions that are running. The interpreter pushes a frame
+// around every interpreted function body and pops it with a defer, so a
+// panic unwinds the frames on its way out — after a pcall recovers, the
+// stack is exactly as it was before the call.
+//
+// Coroutines split the chain: the resumer's parked frames stay on the Env's
+// own stack while the body runs, and Lua reports only the running chain. The
+// coroutine library therefore repoints framesPtr at the body's stack for the
+// duration of a resume. A framesMu guards the whole structure, because one
+// Env may also run pure scripts from several goroutines at once; with Lua
+// calls serialized, the chain is exact, and under concurrency the report is
+// best effort.
+
+// traceFrame is one interpreted function or chunk on the call chain.
+type traceFrame struct {
+	name  string // function name ("" for anonymous)
+	src   string // chunk name the code was defined in ("@init.lua", "=(string)")
+	line  int    // call-site line in the caller, 0 when unknown
+	chunk bool   // a running chunk rather than a function
+}
+
+// frameStack returns the chain the running code pushes onto: the Env's own
+// stack, or the running coroutine's while one is resumed. Callers hold
+// framesMu.
+func (e *Env) frameStack() *[]traceFrame {
+	if e.framesPtr != nil {
+		return e.framesPtr
+	}
+	return &e.frames
+}
+
+func (e *Env) pushFrame(f traceFrame) {
+	e.framesMu.Lock()
+	defer e.framesMu.Unlock()
+	st := e.frameStack()
+	*st = append(*st, f)
+	e.callLine = 0
+}
+
+func (e *Env) popFrame() {
+	e.framesMu.Lock()
+	defer e.framesMu.Unlock()
+	st := e.frameStack()
+	if n := len(*st); n > 0 {
+		*st = (*st)[:n-1]
+	}
+}
+
+// framesSnapshot copies the running call chain for reporting.
+func (e *Env) framesSnapshot() []traceFrame {
+	e.framesMu.Lock()
+	defer e.framesMu.Unlock()
+	st := e.frameStack()
+	out := make([]traceFrame, len(*st))
+	copy(out, *st)
+	return out
+}
+
+// PushFrame records an interpreted function call: srcName is the chunk the
+// function was defined in, fnName its name ("" for anonymous), and the
+// call-site line left by SetCallLine is attached. Interpreter plumbing;
+// hosts normally never call this.
+func (e *Env) PushFrame(srcName, fnName string) {
+	e.pushFrame(traceFrame{name: fnName, src: srcName, line: e.callLine})
+}
+
+// PushChunk records a running chunk (a program's main chunk or a chunk
+// produced by load), named like Lua chunknames ("@file.lua", "=(string)").
+func (e *Env) PushChunk(srcName string) {
+	e.pushFrame(traceFrame{name: srcName, src: srcName, chunk: true})
+}
+
+// PopFrame removes the frame pushed last. The interpreter defers this around
+// every body, so panics unwind frames before pcall recovers.
+func (e *Env) PopFrame() { e.popFrame() }
+
+// SetCallLine records the line of the call being made; the next PushFrame
+// attaches it to the callee's frame and clears it. Interpreter plumbing.
+func (e *Env) SetCallLine(line int) {
+	e.framesMu.Lock()
+	e.callLine = line
+	e.framesMu.Unlock()
+}
+
+// swapFramesPtr repoints the running chain (used by the coroutine library
+// around a resume) and clears the pending call line, returning the previous
+// pointer.
+func (e *Env) swapFramesPtr(p *[]traceFrame) *[]traceFrame {
+	e.framesMu.Lock()
+	defer e.framesMu.Unlock()
+	prev := e.framesPtr
+	e.framesPtr = p
+	e.callLine = 0
+	return prev
+}

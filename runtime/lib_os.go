@@ -212,5 +212,57 @@ func installOS(e *Env) {
 		return []Value{Number(osNum("difftime", args, 0) - osNum("difftime", args, 1))}
 	})
 
+	reg("exit", func(env *Env, args []Value) []Value {
+		var code int
+		switch v := Arg(args, 0); v.Kind() {
+		case KindNil:
+			// exit() and exit(true) mean success.
+		case KindBool:
+			if !v.BoolVal() {
+				code = 1
+			}
+		case KindNumber:
+			code = int(int64(v.Num())) // truncate like C's exit(int)
+		default:
+			Errorf("bad argument #1 to 'exit' (number, boolean or nil expected, got %s)", v.Type())
+		}
+		if v := Arg(args, 1); !v.IsNil() && v.Kind() != KindBool {
+			Errorf("bad argument #2 to 'exit' (boolean expected, got %s)", v.Type())
+		}
+		if hook := env.ExitHook(); hook != nil {
+			hook(code)
+		} else {
+			os.Exit(code)
+		}
+		return nil
+	})
+
+	reg("remove", func(_ *Env, args []Value) []Value {
+		if err := os.Remove(osStr("remove", args, 0)); err != nil {
+			return []Value{Nil, String(err.Error())}
+		}
+		return []Value{True}
+	})
+
+	reg("rename", func(_ *Env, args []Value) []Value {
+		from := osStr("rename", args, 0)
+		to := osStr("rename", args, 1)
+		if err := os.Rename(from, to); err != nil {
+			return []Value{Nil, String(err.Error())}
+		}
+		return []Value{True}
+	})
+
+	reg("tmpname", func(_ *Env, _ []Value) []Value {
+		f, err := os.CreateTemp("", "lug")
+		if err != nil {
+			Errorf("unable to generate a unique filename")
+		}
+		name := f.Name()
+		f.Close()
+		os.Remove(name)
+		return []Value{String(name)}
+	})
+
 	e.Set("os", TableVal(lib))
 }

@@ -1,6 +1,9 @@
 package runtime
 
-import "context"
+import (
+	"context"
+	"sync"
+)
 
 // Library installs one library into an environment.
 type Library func(*Env)
@@ -10,6 +13,10 @@ type Library func(*Env)
 type EnvOptions struct {
 	Libraries []Library
 	Loader    LoaderFunc
+	// ExitHook replaces os.Exit for os.exit. A nil hook makes os.exit
+	// terminate the whole process, like standard Lua; hosts that must
+	// survive a script calling os.exit set this.
+	ExitHook func(code int)
 }
 
 // Env is a Lua environment: a globals table plus the string library used for
@@ -18,10 +25,25 @@ type EnvOptions struct {
 // (coroutines created by lib_coroutine are serialized by design, so Lua code
 // never runs concurrently inside one Env).
 type Env struct {
-	globals *Table
-	strlib  *Table
-	ctx     context.Context
-	loader  LoaderFunc
+	globals  *Table
+	strlib   *Table
+	ctx      context.Context
+	loader   LoaderFunc
+	exitHook func(code int)
+
+	// The interpreter's call chain (see frames.go): the main chain lives in
+	// frames, and framesPtr points at the running chain's stack, which the
+	// coroutine library repoints while a coroutine body runs. The mutex
+	// guards all of it: one Env may run pure scripts from several goroutines
+	// at once, and the report is exact whenever Lua calls are serialized.
+	framesMu  sync.Mutex
+	frames    []traceFrame
+	framesPtr *[]traceFrame
+	callLine  int // call-site line for the next PushFrame
+
+	// io holds the io library's default streams (nil until the io library
+	// installs; see lib_io.go).
+	io *ioState
 }
 
 // Context returns the environment's context. It is context.Background unless
@@ -43,6 +65,10 @@ func (e *Env) SetContext(ctx context.Context) (prev context.Context) {
 	e.ctx = ctx
 	return prev
 }
+
+// ExitHook returns the hook os.exit should call instead of os.Exit, or nil
+// when os.exit should terminate the process (the standard behavior).
+func (e *Env) ExitHook() func(code int) { return e.exitHook }
 
 // New creates an Env with the full standard library installed. It keeps the
 // process-wide loader compatibility behavior used by older callers.
@@ -73,7 +99,7 @@ func NewWithLoader(loader LoaderFunc) *Env {
 // NewWithOptions creates an environment from an explicit library list. The
 // options and library list are not retained after this function returns.
 func NewWithOptions(opts EnvOptions) *Env {
-	e := &Env{globals: NewTable(), loader: opts.Loader}
+	e := &Env{globals: NewTable(), loader: opts.Loader, exitHook: opts.ExitHook}
 	e.strlib = NewTable()
 	for _, f := range opts.Libraries {
 		if f != nil {

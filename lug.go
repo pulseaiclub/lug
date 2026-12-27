@@ -111,6 +111,11 @@ func JSONLibrary(env *Env)      { runtime.JSONLibrary(env) }
 func HTTPLibrary(env *Env)      { runtime.HTTPLibrary(env) }
 func Base64Library(env *Env)    { runtime.Base64Library(env) }
 func URLLibrary(env *Env)       { runtime.URLLibrary(env) }
+func UTF8Library(env *Env)      { runtime.UTF8Library(env) }
+func CryptoLibrary(env *Env)    { runtime.CryptoLibrary(env) }
+func HexLibrary(env *Env)       { runtime.HexLibrary(env) }
+func TimeLibrary(env *Env)      { runtime.TimeLibrary(env) }
+func DebugLibrary(env *Env)     { runtime.DebugLibrary(env) }
 
 // Bind exposes a Go function to Lua under a global name. The function is
 // wrapped once at bind time; the call path is reflection-free afterwards

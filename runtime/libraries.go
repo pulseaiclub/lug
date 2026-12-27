@@ -16,6 +16,11 @@ func JSONLibrary(e *Env)      { installJSON(e) }
 func HTTPLibrary(e *Env)      { installHTTP(e) }
 func Base64Library(e *Env)    { installBase64(e) }
 func URLLibrary(e *Env)       { installURL(e) }
+func UTF8Library(e *Env)      { installUTF8(e) }
+func CryptoLibrary(e *Env)    { installCrypto(e) }
+func HexLibrary(e *Env)       { installHex(e) }
+func TimeLibrary(e *Env)      { installTime(e) }
+func DebugLibrary(e *Env)     { installDebug(e) }
 
 // DefaultLibraries returns the libraries installed by New, in initialization
 // order. The returned slice is independent and may be changed by the caller.
@@ -33,5 +38,10 @@ func DefaultLibraries() []Library {
 		HTTPLibrary,
 		Base64Library,
 		URLLibrary,
+		UTF8Library,
+		CryptoLibrary,
+		HexLibrary,
+		TimeLibrary,
+		DebugLibrary,
 	}
 }

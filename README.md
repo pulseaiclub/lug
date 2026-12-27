@@ -177,16 +177,22 @@ The library runs inside the host process. Create one `lug.Env` per plugin when
 plugins need separate global state, and expose only the editor APIs each plugin
 should call with `Bind` and `Expose`.
 
-## Network and data libraries
+## Beyond the standard library
 
-Next to Lua's own library, `lug.New()` installs `json`, `http`, `base64` and
-`url`, which is what a script that talks to an API — a model provider, a
-webhook, a token endpoint — needs. They are ordinary globals; a host that does
-not want scripts on the network removes one:
+Next to Lua's own library, `lug.New()` installs `json`, `http`, `base64`,
+`url`, `crypto`, `hex` and `time`, which is what a script that talks to an
+API — a model provider, a webhook, a token endpoint — needs. They are
+ordinary globals; a host that does not want scripts on the network removes
+one:
 
 ```go
 env.Set("http", lug.Nil) // this environment cannot make requests
 ```
+
+The file-touching parts of the standard library are opt-out the same way:
+remove `io` and `os` entirely, or strip single functions from their tables
+(`os.exit` terminates the process; see `EnvOptions.ExitHook` below for a
+controlled replacement).
 
 ### `json`
 
@@ -297,6 +303,26 @@ works offline: `go run ./examples/http`.
 | `url.parse(s)` | `{scheme, host, port, path, query, fragment, user}` |
 | `url.parse_query(s)` | query string to a table of decoded values (a repeated key keeps its last) |
 
+### `crypto`, `hex` and `time`
+
+| Function | Does |
+| --- | --- |
+| `crypto.md5(s)` / `crypto.sha1(s)` / `crypto.sha256(s)` | lowercase hex digest |
+| `crypto.hmac_md5(key, msg)` / `crypto.hmac_sha1(...)` / `crypto.hmac_sha256(...)` | lowercase hex HMAC — webhook signatures, JWT signing |
+| `crypto.random_bytes(n)` | n secure-random bytes (`crypto/rand`), up to 1 MiB |
+| `hex.encode(s)` / `hex.decode(s)` | lowercase hex; decode accepts any case |
+| `time.now()` / `time.now_ms()` | Unix seconds (float, sub-second) / milliseconds |
+| `time.sleep(sec)` | pause the script; follows the Env context, so cancelling it aborts the wait |
+
+`crypto` and `hex` are what a webhook consumer needs to verify an HMAC-SHA256
+signature: `crypto.hmac_sha256(secret, payload) == hex.encode(header)`.
+`examples/webhook` runs the whole consumer checklist — signature, tamper
+rejection, freshness — against a delivery the host signs, offline:
+
+```sh
+go run ./examples/webhook
+```
+
 ### Cancellation
 
 Blocking calls follow the environment's context, which a host sets before
@@ -308,10 +334,21 @@ defer cancel()
 env.SetContext(ctx) // returns the previous context, to restore afterwards
 ```
 
-Cancelling the context aborts an in-flight request or stream: the blocked Lua
-call returns an error (a `pcall` catches it) and the response body stops. The
-`Env` is single-goroutine, so call `SetContext` between calls, not from another
-goroutine.
+Cancelling the context aborts an in-flight request, stream or `time.sleep`:
+the blocked Lua call returns an error (a `pcall` catches it) and the response
+body stops. The `Env` is single-goroutine, so call `SetContext` between
+calls, not from another goroutine.
+
+`os.exit` normally terminates the whole process, like standard Lua. A host
+that must survive a script calling it sets `ExitHook` when building the
+environment:
+
+```go
+env := lug.NewWithOptions(lug.EnvOptions{
+	Libraries: lug.DefaultLibraries(),
+	ExitHook:  func(code int) { /* drain workers, report, then exit */ },
+})
+```
 
 ## What is supported
 
@@ -324,9 +361,25 @@ calls, `and`/`or` returning operands, integer division `//`, bitwise
 Standard library: `print`, `type`, `tostring`, `tonumber`, `error`, `pcall`,
 `xpcall`, `assert`, `select`, `next`, `pairs`, `ipairs`, `rawget`, `rawset`,
 `rawequal`, `rawlen`, `setmetatable`, `getmetatable`, `collectgarbage`, `load`,
-`loadfile`, `dofile`; `string` (including a full pattern matcher and `format`),
-`table`, `math`, `os` (time/date/clock/difftime/getenv), `io.write`,
-`coroutine`; plus `json`, `http`, `base64` and `url`.
+`loadfile`, `dofile`; `string` (including a full pattern matcher, `format`
+and the binary `string.pack`/`string.unpack`/`string.packsize`), `table`,
+`math`, `os` (time/date/clock/difftime/getenv plus `remove`, `rename`,
+`tmpname`, `exit`), `io` (`open`, file handles with `read`, `write`, `lines`,
+`seek`, `flush`, `close`, and `io.lines`, `io.read`, `io.write`, `io.input`,
+`io.output`, `io.tmpfile`), `coroutine`, `utf8` (`char`, `codepoint`, `len`,
+`offset`, `charpattern`, with Lua's 1-6 byte sequence widths), and
+`debug.traceback`; plus `json`, `http`, `base64`, `url`, `crypto`, `hex` and
+`time`.
+
+`debug.traceback([message [, level]])` reports the running call chain —
+function names, the chunk they came from and the line of each call — which is
+the usual `xpcall(f, debug.traceback)` handler. Error messages themselves
+still carry no position information.
+
+`examples/stdlib` runs a tour of these additions offline (`go run
+./examples/stdlib`), and `examples/files` works through the file-handle
+library in a directory the host creates and deletes (`go run
+./examples/files`).
 
 ### Numbers
 
@@ -365,6 +418,9 @@ internal/interp        the interpreter: AST -> values
 runtime/               values, tables, closures, metatables, stdlib, coroutines
 examples/embed         run-time plugin host with per-script environments
 examples/http          the http library against a local server
+examples/stdlib        tour of the new standard-library pieces
+examples/files         the io library's file handles in a scratch directory
+examples/webhook       HMAC-SHA256 verification with crypto, hex and time
 ```
 
 Only the root package, `runtime` and the `examples` are public API; everything
@@ -409,13 +465,16 @@ creates a GitHub Release with generated notes.
 - `coroutine.yield` cannot cross a Go stack frame: a Go function called from Lua
   cannot yield. Coroutines are goroutine-backed, so yielding through nested Lua
   calls works.
-- No debug library. `load` accepts string
-  chunks only, not reader functions.
-- Error messages carry no line numbers.
+- `load` accepts string chunks only, not reader functions.
+- Error messages carry no line numbers; `debug.traceback` names functions and
+  call lines instead.
 - No `_ENV`/`setfenv` rebinding.
-- A running Lua call cannot be interrupted: the `http` library follows the
-  environment's context, but a pure Lua loop runs until it returns.
-- `io` has only `io.write`; there are no file handles.
+- A running Lua call cannot be interrupted: the `http` library and `time.sleep`
+  follow the environment's context, but a pure Lua loop runs until it returns.
+- File handles have no finalizers: a script that opens files must close them
+  (the `io.lines` iterator closes its file at the end of input).
+- `string.pack`/`string.unpack` accept integer widths of 1-8 bytes, since wider
+  values cannot round-trip through a `float64` number.
 
 ## License
 

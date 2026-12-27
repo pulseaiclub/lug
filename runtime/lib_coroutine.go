@@ -41,6 +41,8 @@ type Coroutine struct {
 	state   coState
 	started bool // body goroutine has been launched
 
+	frames []traceFrame // the body's call chain while suspended (see frames.go)
+
 	fn  Fn   // the body as given to create
 	env *Env // the Env captured by create; the body runs against it
 
@@ -217,11 +219,15 @@ func (co *Coroutine) resume(env *Env, args []Value) []Value {
 	if prev != nil {
 		prev.setState(coNormal)
 	}
+	// The body's frames go on its own chain, so a traceback inside the
+	// coroutine reports its frames rather than the resumer's parked ones.
+	prevFrames := env.swapFramesPtr(&co.frames)
 	if first {
 		go co.body()
 	}
 	co.resumeCh <- args // the body's first arguments, or a pending yield's results
 	ev := <-co.yieldCh  // yielded, returned or failed
+	env.swapFramesPtr(prevFrames)
 
 	setCurrentCoroutine(env, prev)
 	if prev != nil {

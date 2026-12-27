@@ -21,6 +21,9 @@ func installString(e *Env) {
 	reg("match", strMatch)
 	reg("gmatch", strGmatch)
 	reg("gsub", strGsub)
+	reg("pack", strPack)
+	reg("unpack", strUnpack)
+	reg("packsize", strPacksize)
 }
 
 // checkStringArg returns argument i (1-based) as a string, applying Lua's

@@ -190,3 +190,108 @@ func TestLoopScopes(t *testing.T) {
 		})
 	}
 }
+
+// TestTraceback runs debug.traceback through the interpreter: an xpcall
+// handler must see the failing call chain with function names and the lines
+// of the calls that led there, and a coroutine's traceback must report only
+// the coroutine's own frames, never the resumer's.
+func TestTraceback(t *testing.T) {
+	src := `
+		local function tb() return debug.traceback("here") end
+		local function deep() return tb() end
+		local function boom() error("boom") end
+		local text = deep()
+		local ok, handled = xpcall(boom, debug.traceback)
+		return text, ok, handled, debug.traceback()
+	`
+	env := lg.New()
+	prog, err := interp.Parse(src, "=tb")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	rets, err := prog.Run(env)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(rets) != 4 || rets[1].Truth() {
+		t.Fatalf("xpcall should report the caught failure, got %v", rets)
+	}
+	// The direct call reports the whole chain with call-site lines: tb is
+	// called from deep on line 3, deep from the main chunk on line 5.
+	text := rets[0].Str()
+	for _, want := range []string{
+		"here\nstack traceback:",
+		"tb:3: in function 'tb'",
+		"tb:5: in function 'deep'",
+		"tb: in main chunk",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("traceback missing %q:\n%s", want, text)
+		}
+	}
+	// The xpcall handler reports the message plus the unwound chain, which
+	// is back to just the main chunk because the panic popped its frames.
+	handled := rets[2].Str()
+	if !strings.HasPrefix(handled, "boom\nstack traceback:") ||
+		!strings.Contains(handled, "tb: in main chunk") ||
+		strings.Contains(handled, "in function 'boom'") {
+		t.Fatalf("xpcall handler traceback = %q", handled)
+	}
+	// After everything, main still reports exactly itself.
+	if got := rets[3].Str(); got != "stack traceback:\n\ttb: in main chunk" {
+		t.Fatalf("main traceback = %q", got)
+	}
+}
+
+// TestTracebackCoroutine checks that a coroutine's traceback holds only the
+// coroutine's frames: the resumer's parked chain must not leak in.
+func TestTracebackCoroutine(t *testing.T) {
+	src := `
+		local function body()
+			local function inside()
+				coroutine.yield(debug.traceback())
+				return "done"
+			end
+			return inside()
+		end
+		local co = coroutine.create(body)
+		local _, tb = coroutine.resume(co)
+		local _, again = coroutine.resume(co)
+		return tb, debug.traceback(), again
+	`
+	env := lg.New()
+	prog, err := interp.Parse(src, "=co")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	rets, err := prog.Run(env)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(rets) != 3 {
+		t.Fatalf("got %d results, want 3", len(rets))
+	}
+	// The coroutine's traceback holds only its own frames, with the call
+	// line where inside was called; the resumer's parked chain must not
+	// leak in.
+	tb := rets[0].Str()
+	for _, want := range []string{
+		"co:7: in function 'inside'",
+		"co: in function 'body'",
+	} {
+		if !strings.Contains(tb, want) {
+			t.Fatalf("coroutine traceback missing %q:\n%s", want, tb)
+		}
+	}
+	if strings.Contains(tb, "in main chunk") {
+		t.Fatalf("coroutine traceback leaked the resumer's chain:\n%s", tb)
+	}
+	// Back in main, the chain is exactly the main chunk again, and the
+	// finished coroutine returned normally.
+	if got := rets[1].Str(); got != "stack traceback:\n\tco: in main chunk" {
+		t.Fatalf("main traceback = %q", got)
+	}
+	if rets[2].Str() != "done" {
+		t.Fatalf("second resume = %q, want \"done\"", rets[2].Str())
+	}
+}
