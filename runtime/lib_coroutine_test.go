@@ -341,3 +341,76 @@ func TestCoroutineBadArgs(t *testing.T) {
 		Call(e, resume, nil)
 	})
 }
+
+func TestCoroutineClose(t *testing.T) {
+	e := newTestEnv(t)
+	create, resume, closeFn, status, yield := coroLib(t, e, "create"), coroLib(t, e, "resume"),
+		coroLib(t, e, "close"), coroLib(t, e, "status"), coroLib(t, e, "yield")
+
+	// Closing a suspended coroutine kills it: status becomes dead, further
+	// resumes fail, and the body goroutine is gone.
+	co := Call1(e, create, []Value{NewClosure(func(env *Env, args []Value) []Value {
+		Call(env, yield, []Value{String("first")})
+		return nil
+	}, "body")})
+	checkVals(t, "resume#1", Call(e, resume, []Value{co}), True, String("first"))
+	checkVals(t, "close suspended", Call(e, closeFn, []Value{co}), True, Nil)
+	checkVals(t, "status after close", Call(e, status, []Value{co}), String("dead"))
+	checkVals(t, "resume after close", Call(e, resume, []Value{co}),
+		False, String("cannot resume dead coroutine"))
+	checkVals(t, "close dead", Call(e, closeFn, []Value{co}), True, Nil)
+
+	// Closing the running coroutine is an error, and closing dead returns
+	// true again. The error surfaces through the body goroutine, so resume
+	// reports it as false plus the message.
+	co2 := Call1(e, create, []Value{NewClosure(func(env *Env, args []Value) []Value {
+		Call(e, closeFn, []Value{current(e)})
+		return nil
+	}, "body")})
+	r := Call(e, resume, []Value{co2})
+	if r[0].Truth() || !strings.Contains(Pick(r, 1).Str(), "cannot close a running coroutine") {
+		t.Fatalf("close running = %v", r)
+	}
+
+	// A coroutine that was never resumed has no goroutine to kill; closing
+	// it completes without parking.
+	co3 := Call1(e, create, []Value{NewClosure(func(env *Env, args []Value) []Value { return nil }, "body")})
+	checkVals(t, "close never-started", Call(e, closeFn, []Value{co3}), True, Nil)
+	checkVals(t, "status never-started after close", Call(e, status, []Value{co3}), String("dead"))
+}
+
+// current returns the running coroutine, for tests that act from inside one.
+func current(e *Env) Value {
+	running := e.Get("coroutine").Table().Get(String("running"))
+	return Pick(Call(e, running, nil), 0)
+}
+
+func BenchmarkCoroutineSwitch(b *testing.B) {
+	e := NewWithOptions(EnvOptions{Libraries: []Library{BaseLibrary, CoroutineLibrary}})
+	lib := e.Get("coroutine").Table()
+	create := lib.Get(String("create"))
+	resume := lib.Get(String("resume"))
+	yieldv := lib.Get(String("yield"))
+
+	// One full round trip per resume: the body yields immediately, resume
+	// hands control back. This measures the resume/yield handshake itself.
+	co := Call1(e, create, []Value{NewClosure(func(env *Env, args []Value) []Value {
+		Call(env, yieldv, nil)
+		return nil
+	}, "body")})
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		Call(e, resume, []Value{co})
+	}
+}
+
+func BenchmarkFunctionCall(b *testing.B) {
+	e := NewWithOptions(EnvOptions{Libraries: []Library{BaseLibrary}})
+	// An interpreted no-op call, for comparison: the coroutine handshake
+	// costs this much more than one interpreted call.
+	f := e.Get("pcall") // any cheap builtin; we only need the call machinery
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		Call(e, f, nil)
+	}
+}

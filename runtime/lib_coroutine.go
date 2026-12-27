@@ -1,13 +1,17 @@
 package runtime
 
-import "sync"
+import (
+	"runtime"
+	"sync"
+)
 
 // Coroutines with Lua semantics, one goroutine per coroutine.
 //
 // Channel protocol. Each Coroutine owns two unbuffered channels:
 //
 //	resumeCh  resumer -> body   first resume: the body's arguments;
-//	                        later resumes: the results of the pending yield
+//	                        later resumes: the results of the pending yield;
+//	                        a kill marker (coKill) when the coroutine is closed
 //	yieldCh   body -> resumer  what happened: yielded (yield's arguments),
 //	                        returned (the body's results) or failed (*LuaError)
 //
@@ -27,11 +31,15 @@ import "sync"
 // had. resume must be called with the same Env the coroutine was created in
 // (interpreted code always is).
 //
-// Goroutine leak. A coroutine that is abandoned while suspended keeps its
-// body goroutine blocked on resumeCh forever: it leaks one goroutine. Lua's
-// collector would free it; Go cannot preempt a channel-blocked goroutine, so
-// the leak is accepted. A coroutine that is never resumed starts no goroutine
-// (the body is launched lazily by the first resume).
+// Goroutine lifetime. A suspended coroutine keeps its body goroutine blocked
+// on resumeCh. coroutine.close breaks that block with a kill marker; the
+// body goroutine sees the marker where a resume would arrive and exits
+// (runtime.Goexit runs its deferred frames), so an explicitly closed
+// coroutine leaks nothing. A suspended coroutine that nobody resumes or
+// closes still parks its goroutine — Go cannot collect a channel-blocked
+// goroutine — so close is the way to reclaim one. A coroutine that is never
+// resumed starts no goroutine (the body is launched lazily by the first
+// resume).
 
 // Coroutine is a Lua coroutine (type "thread"): a function that can suspend
 // itself with coroutine.yield and be resumed with coroutine.resume. The body
@@ -46,8 +54,8 @@ type Coroutine struct {
 	fn  Fn   // the body as given to create
 	env *Env // the Env captured by create; the body runs against it
 
-	resumeCh chan []Value // resumer -> body
-	yieldCh  chan coEvent // body -> resumer
+	resumeCh chan *coResume // resumer -> body: arguments, or a kill marker
+	yieldCh  chan coEvent   // body -> resumer: yielded, returned or failed
 }
 
 // coState is the internal status of a Coroutine; the names are the strings
@@ -79,6 +87,19 @@ type coEvent struct {
 	vals []Value   // coYielded: yield's arguments; coReturned: the body's results
 	err  *LuaError // coFailed: the error the body raised
 }
+
+// coResume is the message a resume (or a close) hands to the body on
+// resumeCh. args holds the body's first arguments or a pending yield's
+// results; kill breaks a suspended body out of its wait.
+type coResume struct {
+	args []Value
+	kill bool
+}
+
+// coKill is the marker close sends to break a suspended body out of its
+// wait. It is recognized as a message, not by its payload, so it cannot be
+// confused with a zero-argument resume (which sends nil args).
+var coKill = &coResume{kill: true}
 
 type coEventKind uint8
 
@@ -112,32 +133,18 @@ func (co *Coroutine) setState(s coState) {
 	co.mu.Unlock()
 }
 
-// The coroutine whose body is currently running, per Env. Guarded by
-// coCurMu; the resume/yield handshake guarantees that an entry is only ever
-// observed by the one goroutine allowed to run Lua code in that Env.
-var (
-	coCurMu   sync.Mutex
-	coCurrent = make(map[*Env]*Coroutine)
-)
-
+// currentCoroutine returns the coroutine whose body is running in env (nil
+// on the main coroutine). The resume/yield handshake serializes Lua
+// execution per Env, so the plain field needs no lock of its own.
 func currentCoroutine(env *Env) *Coroutine {
-	coCurMu.Lock()
-	co := coCurrent[env]
-	coCurMu.Unlock()
-	return co
+	return env.curCo
 }
 
 // setCurrentCoroutine makes co the current coroutine of env (nil clears it)
 // and returns the coroutine that was current before.
 func setCurrentCoroutine(env *Env, co *Coroutine) *Coroutine {
-	coCurMu.Lock()
-	prev := coCurrent[env]
-	if co == nil {
-		delete(coCurrent, env)
-	} else {
-		coCurrent[env] = co
-	}
-	coCurMu.Unlock()
+	prev := env.curCo
+	env.curCo = co
 	return prev
 }
 
@@ -152,6 +159,7 @@ func installCoroutine(e *Env) {
 	set("wrap", coroutineWrap)
 	set("isyieldable", coroutineIsYieldable)
 	set("running", coroutineRunning)
+	set("close", coroutineClose)
 	e.Set("coroutine", TableVal(lib))
 }
 
@@ -169,7 +177,7 @@ func newCoroutine(env *Env, f Value, from string) *Coroutine {
 	}
 	co := &Coroutine{
 		env:      env,
-		resumeCh: make(chan []Value),
+		resumeCh: make(chan *coResume),
 		yieldCh:  make(chan coEvent),
 	}
 	if body != nil {
@@ -225,8 +233,8 @@ func (co *Coroutine) resume(env *Env, args []Value) []Value {
 	if first {
 		go co.body()
 	}
-	co.resumeCh <- args // the body's first arguments, or a pending yield's results
-	ev := <-co.yieldCh  // yielded, returned or failed
+	co.resumeCh <- &coResume{args: args} // the body's first arguments, or a pending yield's results
+	ev := <-co.yieldCh                   // yielded, returned or failed
 	env.swapFramesPtr(prevFrames)
 
 	setCurrentCoroutine(env, prev)
@@ -249,9 +257,12 @@ func (co *Coroutine) resume(env *Env, args []Value) []Value {
 // the outcome on yieldCh; Lua errors and Go panics are captured here and
 // never propagate on this goroutine.
 func (co *Coroutine) body() {
-	args := <-co.resumeCh
+	msg := <-co.resumeCh
+	if msg.kill {
+		return // closed while suspended; the goroutine simply exits
+	}
 	var results []Value
-	err := Protect(func() { results = co.fn(co.env, args) })
+	err := Protect(func() { results = co.fn(co.env, msg.args) })
 	if err != nil {
 		co.yieldCh <- coEvent{kind: coFailed, err: err}
 		return
@@ -267,7 +278,46 @@ func coroutineYield(env *Env, args []Value) []Value {
 		ErrorString("attempt to yield from outside a coroutine")
 	}
 	co.yieldCh <- coEvent{kind: coYielded, vals: args}
-	return <-co.resumeCh
+	msg := <-co.resumeCh
+	if msg.kill {
+		runtime.Goexit() // closed while suspended: unwind this goroutine
+	}
+	return msg.args
+}
+
+// close shuts a coroutine down, Lua 5.4 semantics: a suspended coroutine is
+// killed (its body goroutine exits, so nothing leaks), a dead one is already
+// gone, and closing the running (or resumed-but-waiting) coroutine is an
+// error. It reports whether the close succeeded, with the error value on
+// failure — the shape coroutine.close returns.
+func (co *Coroutine) close() (Value, Value) {
+	co.mu.Lock()
+	switch co.state {
+	case coDead:
+		co.mu.Unlock()
+		return True, Nil
+	case coRunning, coNormal:
+		co.mu.Unlock()
+		ErrorString("cannot close a running coroutine")
+	}
+	co.state = coDead
+	started := co.started
+	co.mu.Unlock()
+	if started {
+		// Break the suspended body out of its wait; it exits instead of
+		// reporting, so nothing answers on yieldCh.
+		co.resumeCh <- coKill
+	}
+	return True, Nil
+}
+
+func coroutineClose(env *Env, args []Value) []Value {
+	co := Arg(args, 0).Thread()
+	if co == nil {
+		Errorf("bad argument #1 to 'close' (coroutine expected)")
+	}
+	ok, errv := co.close()
+	return []Value{ok, errv}
 }
 
 func coroutineStatus(env *Env, args []Value) []Value {

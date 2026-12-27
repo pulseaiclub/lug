@@ -44,6 +44,13 @@ type Env struct {
 	// io holds the io library's default streams (nil until the io library
 	// installs; see lib_io.go).
 	io *ioState
+
+	// curCo is the coroutine whose body is currently running (nil on the
+	// main coroutine). The resume/yield channel handshake serializes Lua
+	// execution in this Env, so the field needs no lock of its own: each
+	// side writes it before handing control over and reads it after taking
+	// control back (see lib_coroutine.go).
+	curCo *Coroutine
 }
 
 // Context returns the environment's context. It is context.Background unless
