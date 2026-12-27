@@ -480,6 +480,7 @@ internal/interp        the interpreter: AST -> values
 internal/pkgmgr        the package manager engine (registry, resolver, install tree)
 runtime/               values, tables, closures, metatables, stdlib, coroutines
 examples/embed         run-time plugin host with per-script environments
+examples/coroutines    the coroutine library: generators, close, host yields
 examples/http          the http library against a local server
 examples/publish-plugin  scaffold, publish (git + tag) and consume a plugin
 examples/stdlib        tour of the new standard-library pieces
@@ -526,9 +527,11 @@ creates a GitHub Release with generated notes.
 ## Limitations
 
 - Numbers are `float64` only; there are no 64-bit integers.
-- `coroutine.yield` cannot cross a Go stack frame: a Go function called from Lua
-  cannot yield. Coroutines are goroutine-backed, so yielding through nested Lua
-  calls works.
+- Coroutines are goroutine-backed: `coroutine.yield` works across nested Lua
+  calls, through `pcall`, and from host functions the coroutine body calls.
+  A suspended coroutine parks its goroutine until the next resume;
+  `coroutine.close` reclaims it, but an abandoned suspended coroutine keeps
+  its goroutine parked.
 - `load` accepts string chunks only, not reader functions.
 - Error messages carry no line numbers; `debug.traceback` names functions and
   call lines instead.
