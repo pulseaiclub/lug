@@ -1,0 +1,11 @@
+package = "mr"
+version = "1.0.0-1"
+-- Map/reduce is pure Lua on top of the coroutine library; "lug" pins the
+-- interpreter's dialect, checked against the running lug and never fetched.
+dependencies = { "lug >= 0.1" }
+build = {
+	type = "builtin",
+	modules = {
+		["mr"] = "src/mr/init.lua",
+	},
+}

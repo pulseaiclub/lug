@@ -163,7 +163,8 @@ local plugin = require("my-plugin")   -- requireable on the very next line
 
 A package is a repository with a rockspec at its root (name, version,
 dependencies, build) and its modules under `src/` — `examples/publish-plugin`
-scaffolds one. Every package declares `lug >= x.y`, checked against the
+scaffolds one, and `examples/mapreduce/mr` is a complete one (map/reduce in
+pure Lua). Every package declares `lug >= x.y`, checked against the
 running lug's version at install time and never fetched; a plugin needing a
 newer dialect refuses on an older lug. Packages that carry no lug dependency
 (or declare a `lua` interpreter dependency instead, luarocks-style) are
@@ -481,6 +482,7 @@ internal/pkgmgr        the package manager engine (registry, resolver, install t
 runtime/               values, tables, closures, metatables, stdlib, coroutines
 examples/embed         run-time plugin host with per-script environments
 examples/coroutines    the coroutine library: generators, close, host yields
+examples/mapreduce     the mr package (rockspec + src) and its demo script
 examples/http          the http library against a local server
 examples/publish-plugin  scaffold, publish (git + tag) and consume a plugin
 examples/stdlib        tour of the new standard-library pieces
