@@ -146,7 +146,9 @@ func (t *Table) addToOrder(k Value) {
 	if t.ordPos == nil {
 		t.ordPos = make(map[any]int)
 	}
-	delete(t.deleted, cursorKey(k))
+	if len(t.deleted) != 0 {
+		delete(t.deleted, cursorKey(k))
+	}
 	// Only adding new keys invalidates iteration. Compact here, not during
 	// deletion, so nested iterators can resume from deleted keys.
 	if len(t.order) > 0 && len(t.order) >= 2*len(t.ordPos) {
@@ -222,7 +224,9 @@ func (t *Table) Set(k, v Value) {
 				t.removeFromOrder(k)
 			}
 			if !v.IsNil() {
-				delete(t.deleted, cursorKey(k))
+				if len(t.deleted) != 0 {
+					delete(t.deleted, cursorKey(k))
+				}
 				t.arr = append(t.arr, v)
 			}
 			return

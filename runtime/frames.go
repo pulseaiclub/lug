@@ -32,26 +32,51 @@ func (e *Env) frameStack() *[]traceFrame {
 	return &e.frames
 }
 
-func (e *Env) pushFrame(f traceFrame) func() {
+// FrameToken binds a pushed frame to the exact frame stack selected at push
+// time. It is a value token so interpreter calls do not allocate a cleanup
+// closure on every frame.
+type FrameToken struct {
+	owner *Env
+	stack *[]traceFrame
+}
+
+func (e *Env) pushFrameToken(f traceFrame) FrameToken {
 	e.framesMu.Lock()
 	st := e.frameStack()
 	*st = append(*st, f)
 	e.callLine = 0
 	e.framesMu.Unlock()
-
-	// Bind the pop to the stack selected by this push. A coroutine can yield
-	// and later be closed after framesPtr has been restored to another chain.
-	return func() { e.popFrameFrom(st) }
+	return FrameToken{owner: e, stack: st}
 }
 
-func (e *Env) pushNamedFrame(srcName, fnName string) func() {
+func (e *Env) pushNamedFrameToken(srcName, fnName string) FrameToken {
 	e.framesMu.Lock()
 	st := e.frameStack()
 	f := traceFrame{name: fnName, src: srcName, line: e.callLine}
 	*st = append(*st, f)
 	e.callLine = 0
 	e.framesMu.Unlock()
-	return func() { e.popFrameFrom(st) }
+	return FrameToken{owner: e, stack: st}
+}
+
+// PopFrameToken removes the frame bound to token. The token must be used once.
+// A zero token is ignored. The token owner supplies the lock, so a token cannot
+// accidentally mutate another environment's traceback stack.
+func (e *Env) PopFrameToken(token FrameToken) {
+	if token.owner == nil || token.stack == nil {
+		return
+	}
+	token.owner.popFrameFrom(token.stack)
+}
+
+func (e *Env) pushFrame(f traceFrame) func() {
+	token := e.pushFrameToken(f)
+	return func() { e.PopFrameToken(token) }
+}
+
+func (e *Env) pushNamedFrame(srcName, fnName string) func() {
+	token := e.pushNamedFrameToken(srcName, fnName)
+	return func() { e.PopFrameToken(token) }
 }
 
 func (e *Env) popFrameFrom(st *[]traceFrame) {
@@ -95,6 +120,12 @@ func (e *Env) PushFrameBound(srcName, fnName string) func() {
 	return e.pushNamedFrame(srcName, fnName)
 }
 
+// PushFrameToken records a function frame and returns an allocation-free
+// cleanup token for the interpreter.
+func (e *Env) PushFrameToken(srcName, fnName string) FrameToken {
+	return e.pushNamedFrameToken(srcName, fnName)
+}
+
 // PushChunk records a running chunk (a program's main chunk or a chunk
 // produced by load), named like Lua chunknames ("@file.lua", "=(string)").
 func (e *Env) PushChunk(srcName string) {
@@ -105,6 +136,12 @@ func (e *Env) PushChunk(srcName string) {
 // this push.
 func (e *Env) PushChunkBound(srcName string) func() {
 	return e.pushFrame(traceFrame{name: srcName, src: srcName, chunk: true})
+}
+
+// PushChunkToken records a chunk frame and returns an allocation-free cleanup
+// token for the interpreter.
+func (e *Env) PushChunkToken(srcName string) FrameToken {
+	return e.pushFrameToken(traceFrame{name: srcName, src: srcName, chunk: true})
 }
 
 // PopFrame removes the frame pushed last. The interpreter defers this around

@@ -56,9 +56,9 @@ type Coroutine struct {
 	fn  Fn   // the body as given to create
 	env *Env // the Env captured by create; the body runs against it
 
-	resumeCh chan *coResume // resumer -> body: arguments, or a kill marker
-	yieldCh  chan coEvent   // body -> resumer: yielded, returned or failed
-	done     chan struct{}  // closed after body defers and frame cleanup complete
+	resumeCh chan coResume // resumer -> body: arguments, or a kill marker
+	yieldCh  chan coEvent  // body -> resumer: yielded, returned or failed
+	done     chan struct{} // closed after body defers and frame cleanup complete
 }
 
 // coState is the internal status of a Coroutine; the names are the strings
@@ -102,7 +102,7 @@ type coResume struct {
 // coKill is the marker close sends to break a suspended body out of its
 // wait. It is recognized as a message, not by its payload, so it cannot be
 // confused with a zero-argument resume (which sends nil args).
-var coKill = &coResume{kill: true}
+var coKill = coResume{kill: true}
 
 type coEventKind uint8
 
@@ -180,7 +180,7 @@ func newCoroutine(env *Env, f Value, from string) *Coroutine {
 	}
 	co := &Coroutine{
 		env:      env,
-		resumeCh: make(chan *coResume),
+		resumeCh: make(chan coResume),
 		yieldCh:  make(chan coEvent),
 		done:     make(chan struct{}),
 	}
@@ -240,8 +240,8 @@ func (co *Coroutine) resume(env *Env, args []Value) []Value {
 	if first {
 		go co.body()
 	}
-	co.resumeCh <- &coResume{args: args} // the body's first arguments, or a pending yield's results
-	ev := <-co.yieldCh                   // yielded, returned or failed
+	co.resumeCh <- coResume{args: args} // the body's first arguments, or a pending yield's results
+	ev := <-co.yieldCh                  // yielded, returned or failed
 	env.swapFramesPtr(prevFrames)
 
 	setCurrentCoroutine(env, prev)
@@ -260,7 +260,10 @@ func (co *Coroutine) resume(env *Env, args []Value) []Value {
 	if ev.kind == coFailed {
 		return []Value{False, ev.err.Value}
 	}
-	return append([]Value{True}, ev.vals...)
+	out := make([]Value, len(ev.vals)+1)
+	out[0] = True
+	copy(out[1:], ev.vals)
+	return out
 }
 
 // body is the coroutine's goroutine. It runs the function once and reports

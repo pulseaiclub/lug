@@ -229,16 +229,18 @@ func baseIpairs(env *Env, args []Value) []Value {
 	if t.Table() == nil {
 		Errorf("bad argument #1 to 'ipairs' (table expected, got %s)", t.Type())
 	}
-	iter := NewClosure(func(env *Env, args []Value) []Value {
-		t := Arg(args, 0)
-		i, _ := ToNumber(Arg(args, 1))
-		v := Index(env, t, Number(i+1))
-		if v.IsNil() {
-			return []Value{Nil}
-		}
-		return []Value{Number(i + 1), v}
-	}, "ipairs")
+	iter := NewClosure(baseIPairs, "ipairs")
 	return []Value{iter, t, Int(0)}
+}
+
+func baseIPairs(env *Env, args []Value) []Value {
+	t := Arg(args, 0)
+	i, _ := ToNumber(Arg(args, 1))
+	v := Index(env, t, Number(i+1))
+	if v.IsNil() {
+		return []Value{Nil}
+	}
+	return []Value{Number(i + 1), v}
 }
 
 func baseRawget(env *Env, args []Value) []Value {

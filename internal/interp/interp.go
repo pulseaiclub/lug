@@ -288,8 +288,8 @@ func (p *Program) Chunk() lg.Fn {
 			lg.Errorf("%s: stack overflow (interpreted call depth exceeds %d)", p.src, maxDepth)
 		}
 		if env != nil {
-			pop := env.PushChunkBound(p.src)
-			defer pop()
+			token := env.PushChunkToken(p.src)
+			defer env.PopFrameToken(token)
 		}
 		f := &frame{prog: p, env: env, args: args, scope: newScope(nil, p.locals[p.top])}
 		return f.run(p.top)
@@ -550,6 +550,9 @@ func (f *frame) stmt(s ast.Stmt) flow {
 }
 
 func (f *frame) inScope(b *ast.Block) flow {
+	if f.prog.locals[b] == 0 {
+		return f.block(b)
+	}
 	old := f.scope
 	f.scope = newScope(old, f.prog.locals[b])
 	fl := f.block(b)
@@ -777,7 +780,12 @@ func (f *frame) evalList(es []ast.Expr, want int) []lg.Value {
 	out := make([]lg.Value, 0, len(es))
 	for i, e := range es {
 		if i == len(es)-1 {
-			out = append(out, f.evalMulti(e)...)
+			switch e.(type) {
+			case *ast.CallExpr, *ast.MethodExpr, *ast.VarargExpr:
+				out = append(out, f.evalMulti(e)...)
+			default:
+				out = append(out, f.eval(e))
+			}
 			break
 		}
 		out = append(out, f.eval(e))
@@ -932,8 +940,8 @@ func (f *frame) funcValue(name string, params []string, vararg bool, body *ast.B
 		if n > maxDepth {
 			lg.Errorf("stack overflow (interpreted call depth exceeds %d)", maxDepth)
 		}
-		pop := env.PushFrameBound(prog.src, name)
-		defer pop()
+		token := env.PushFrameToken(prog.src, name)
+		defer env.PopFrameToken(token)
 		nf := frame{prog: prog, env: env, args: args}
 		nf.scope = newScope(parent, len(params)+prog.locals[body])
 		for i, p := range params {

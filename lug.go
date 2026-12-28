@@ -41,6 +41,10 @@ type LoaderFunc = runtime.LoaderFunc
 // EnvOptions controls environment construction.
 type EnvOptions = runtime.EnvOptions
 
+// FrameToken is an allocation-free traceback cleanup token used by the
+// interpreter when it enters and leaves a Lua frame.
+type FrameToken = runtime.FrameToken
+
 // Fn is the signature of every Lua callable.
 type Fn = runtime.Fn
 

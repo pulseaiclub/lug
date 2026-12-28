@@ -419,23 +419,22 @@ func BenchmarkCoroutineSwitch(b *testing.B) {
 	resume := lib.Get(String("resume"))
 	yieldv := lib.Get(String("yield"))
 
-	// One full round trip per resume: the body yields immediately, resume
-	// hands control back. This measures the resume/yield handshake itself.
 	co := Call1(e, create, []Value{NewClosure(func(env *Env, args []Value) []Value {
-		Call(env, yieldv, nil)
-		return nil
+		for {
+			Call(env, yieldv, nil)
+		}
 	}, "body")})
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		Call(e, resume, []Value{co})
 	}
+	b.StopTimer()
+	Call(e, e.Get("coroutine").Table().Get(String("close")), []Value{co})
 }
 
-func BenchmarkFunctionCall(b *testing.B) {
+func BenchmarkHostFunctionCall(b *testing.B) {
 	e := NewWithOptions(EnvOptions{Libraries: []Library{BaseLibrary}})
-	// An interpreted no-op call, for comparison: the coroutine handshake
-	// costs this much more than one interpreted call.
-	f := e.Get("pcall") // any cheap builtin; we only need the call machinery
+	f := NewClosure(func(*Env, []Value) []Value { return nil }, "noop")
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		Call(e, f, nil)
