@@ -223,6 +223,9 @@ func walkStmts(stmts []ast.Stmt, out map[*ast.Block]int, add func(int)) {
 			for _, v := range x.Vals {
 				walkExpr(v, out)
 			}
+		case *ast.TypeAliasStmt:
+			// Type annotations declare no locals and hold no evaluated
+			// expressions.
 		}
 	}
 }
@@ -545,6 +548,8 @@ func (f *frame) stmt(s ast.Stmt) flow {
 		return flowGoto
 	case *ast.LabelStmt:
 		// Labels are resolved by block(); nothing to do at run time.
+	case *ast.TypeAliasStmt:
+		// Annotations are erased at run time: a type alias evaluates nothing.
 	}
 	return flowNormal
 }
