@@ -14,6 +14,42 @@ func TestLocalBindings(t *testing.T) {
 		want      []float64
 	}{
 		{"extra values", `local x = 1, 2; return x`, []float64{1}},
+		{"shadowing", `local x=1; local f=function()return x end; local x=2; return f()`, []float64{1}},
+		{"shared outer binding", `
+			local x, get, inc = 1
+			do
+				get = function() return x end
+				inc = function() x = x + 1 end
+			end
+			x = 5
+			local x = 2
+			inc()
+			return get(), x`, []float64{6, 2}},
+		{"recursive local", `
+			local function f(n) if n == 0 then return 1 end return n*f(n-1) end
+			local saved = f
+			local f = 0
+			return saved(4)`, []float64{24}},
+		{"goto reopens only exited locals", `
+			local fs, n = {}, 0
+			goto again
+			::again::
+			n = n + 1
+			local x = n
+			fs[n] = function() return x*10 + n end
+			if n < 3 then goto again end
+			return fs[1](), fs[2](), fs[3]()`, []float64{13, 23, 33}},
+		{"goto across two labels", `
+			local fs, n = {}, 0
+			::outer::
+			local x = n
+			::inner::
+			local y = n
+			n = n + 1
+			fs[n] = function() return 10*x + y end
+			if n == 1 then goto inner end
+			if n == 2 then goto outer end
+			return fs[1](), fs[2](), fs[3]()`, []float64{0, 1, 22}},
 		{"RHS order and adjustment", `
 			local n = 0
 			local function mark(i) n = 10*n + i; return i, i+1 end
