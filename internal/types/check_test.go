@@ -85,8 +85,28 @@ local x: A = {b = {a = {b = {}}}}`,
 		// declared but not yet assigned: reads see the type with nil
 		`local f: () -> number; print(f)`,
 		`local n: number; n = 5; print(n + 1)`,
+		// an optional callee stays gradual: `if f then f()` is idiomatic
+		`local f: (() -> number)? = nil
+if f then print(f()) end`,
+		// aliased generics bind structurally, including through refs
+		`type Box<T> = {v: T}
+local function id<T>(v: Box<T>): T return v.v end
+print(id({v = "ok"}))`,
+		// aliased names may shadow across scopes
+		`do
+			type T = {a: number}
+			local x: T = {a = 1}
+		end
+		type T = {b: string}
+		local y: T = {b = "s"}`,
+		// repeat bodies declare aliases like any block
+		`repeat type Num = number local x: Num = 1 until true`,
 		// table unions pick a fitting part
 		`type A = {a: number}; type B = {b: string}; local x: A | B = {b = "s"}`,
+		// discriminated unions: guarded access stays silent
+		`type Shape = {circle: {r: number}} | {rect: {w: number, h: number}}
+local s: Shape = {circle = {r = 1}}
+if s.circle then print(s.circle.r) end`,
 	}
 	for _, src := range cases {
 		errs := checkSrc(t, src)
@@ -156,6 +176,15 @@ print(f() .. "s")`, "attempt to call a value of type 'nil'"},
 local x: T = "s"`, "not assignable"},
 		{`local x: DoesNotExist = 1`, "unknown type 'DoesNotExist'"},
 		{`type A<T> = {x: A<{T}>}`, "expands without bound"},
+		{`type A<T = A> = {x: T}`, "cyclic"},
+		// structural generics bind from arguments
+		{`local function f<T>(x: {v: T}): T return x.v end
+local s: string = f({v = 1})`, "'number' is not assignable to 'string'"},
+		// calling a union with no callable part is a definite error
+		{`local x: number | string = 1
+x()`, "attempt to call a value of type"},
+		{`local k = "k"
+local t: {[string]: number} = {[k] = "oops"}`, "'string' is not assignable to 'number'"},
 		{`type T = number
 type T = string`, "already defined"},
 		{`type P<T> = {x: T}

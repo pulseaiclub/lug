@@ -385,10 +385,12 @@ func mentionsAlias(t *Type, a *Alias, depth int) bool {
 	return false
 }
 
-// internRef reuses one KRef node per (alias, argument shapes) pair, so
-// recursive alias bodies close on the same reference instead of expanding.
+// internRef reuses one KRef node per (alias identity, argument shapes) pair,
+// so recursive alias bodies close on the same reference instead of
+// expanding. The key uses the alias's identity, not its name: two aliases
+// may shadow each other's name across scopes.
 func (c *Checker) internRef(a *Alias, args []*Type) *Type {
-	key := a.Name
+	key := fmt.Sprintf("%p", a)
 	for _, arg := range args {
 		key += "\x00" + arg.String()
 	}
@@ -506,6 +508,12 @@ func (c *Checker) resolveAlias(s *ast.TypeAliasStmt) {
 			continue
 		}
 		def := c.resolve(p.Default)
+		// a default that mentions the alias itself never resolves
+		if mentionsAlias(def, a, 0) {
+			c.errorf(s.Line, "default for '%s' is cyclic", p.Name)
+			a.Defaults = append(a.Defaults, Any)
+			continue
+		}
 		switch {
 		case !p.Pack && argIsPack(def):
 			c.errorf(s.Line, "default for '%s' must be a type, not a type pack", p.Name)
@@ -662,9 +670,7 @@ func (c *Checker) stmt(s ast.Stmt) {
 		// the condition sees the body's locals, as at run time
 		c.scope = newScope(c.scope)
 		c.tscope = newTypeScope(c.tscope)
-		for _, st := range x.Body.Stmts {
-			c.stmt(st)
-		}
+		c.stmts(x.Body.Stmts)
 		c.infer(x.Cond)
 		c.scope = c.scope.parent
 		c.tscope = c.tscope.parent
@@ -737,19 +743,31 @@ func (c *Checker) localStmt(x *ast.LocalStmt) {
 		if i < len(x.Annos) && x.Annos[i] != nil {
 			declared = c.resolve(x.Annos[i])
 		}
-		assigned := i < len(x.Vals) && i < len(vals) // a `...` tail may have no known value
-		if declared != nil && assigned {
-			c.checkExprTyped(x.Vals[i], vals[i], declared)
+		// a void call (`local x: number = f()`) stores nil: checkable even
+		// without a known type; a `...` tail simply has none
+		assigned := i < len(x.Vals)
+		hasType := i < len(vals)
+		isVararg := false
+		if assigned && !hasType {
+			_, isVararg = x.Vals[i].(*ast.VarargExpr)
+		}
+		if declared != nil && assigned && !isVararg {
+			vt := Nil // a value list that ran out stored nil
+			if hasType {
+				vt = vals[i]
+			}
+			c.checkExprTyped(x.Vals[i], vt, declared)
 		}
 		cur := declared
 		if declared == nil {
-			if assigned {
+			if hasType {
 				cur = vals[i]
 			} else {
 				cur = Any // set later by assignment, or never
 			}
-		} else if !assigned {
-			// declared but not initialized: nil until something is stored
+		} else if !assigned || !hasType {
+			// declared but not initialized, or initialized to nothing:
+			// nil until something is stored
 			cur = Optional(declared)
 		}
 		c.scope.vars[name] = &Binding{Declared: declared, Cur: cur}
@@ -1246,8 +1264,28 @@ func (c *Checker) indexType(obj *Type, key ast.Expr, line int) *Type {
 		c.infer(key)
 		return Any
 	case KUnion:
+		// Discriminated-union access (if s.circle then s.circle.r end):
+		// parts that lack the key stay silent when another part supplies
+		// it, and the read is the union of what the supplying parts hold.
+		name, isField := key.(*ast.StringExpr)
+		supplying := 0
+		if isField {
+			for _, p := range obj.Parts {
+				if pd := p.Deref(); pd.Kind == KTable &&
+					(pd.prop(name.Val) != nil || (pd.Indexer != nil && pd.Indexer.Key.Kind == KString)) {
+					supplying++
+				}
+			}
+		}
 		var parts []*Type
 		for _, p := range obj.Parts {
+			if supplying > 0 {
+				if pd := p.Deref(); pd.Kind == KTable &&
+					(!isField || (pd.prop(name.Val) == nil && (pd.Indexer == nil || pd.Indexer.Key.Kind != KString))) {
+					parts = append(parts, Any) // this option cannot hold the key
+					continue
+				}
+			}
 			parts = append(parts, c.indexType(p, key, line))
 		}
 		return unionOf(parts)
@@ -1304,10 +1342,24 @@ func (c *Checker) callOn(ft *Type, args []ast.Expr, line int) []*Type {
 					return c.callOn(pd, args, line)
 				}
 			}
-		}
-		switch ft.Kind {
-		case KNil, KNumber, KString, KBoolean, KThread, KStrSingleton, KBoolSingleton:
-			c.errorf(line, "attempt to call a value of type '%s'", ft.String())
+			// no callable option: a nil in the union stays gradual (the
+			// guarded-call idiom), anything else is a definite error
+			hasNil := false
+			for _, p := range ft.Parts {
+				if p.Deref().Kind == KNil {
+					hasNil = true
+					break
+				}
+			}
+			if !hasNil {
+				c.errorf(line, "attempt to call a value of type '%s'", ft.String())
+			}
+		} else {
+			// tables may carry __call; only definite non-callables error
+			switch ft.Kind {
+			case KNil, KNumber, KString, KBoolean, KThread, KStrSingleton, KBoolSingleton:
+				c.errorf(line, "attempt to call a value of type '%s'", ft.String())
+			}
 		}
 		for _, a := range args {
 			c.infer(a)
@@ -1495,8 +1547,10 @@ func (c *Checker) checkTableLiteralLoose(x *ast.TableExpr, expect *Type, cyc boo
 		if !ok {
 			if expect.Indexer != nil {
 				c.checkExprTyped(f.Key, c.infer(f.Key), expect.Indexer.Key)
+				c.checkExprTyped(f.Val, c.fieldOf(f), expect.Indexer.Val)
 			} else {
 				c.infer(f.Key)
+				c.cached(f.Val)
 			}
 			continue
 		}
@@ -1516,7 +1570,7 @@ func (c *Checker) checkTableLiteralLoose(x *ast.TableExpr, expect *Type, cyc boo
 			if expect.Sealed {
 				c.errorf(exprLine(f.Key), "Field %q is not part of '%s'", s.Val, expect.String())
 			}
-			c.infer(f.Val)
+			c.cached(f.Val)
 			continue
 		}
 		c.checkExprTyped(f.Val, c.fieldOf(f), pt)
@@ -2052,15 +2106,51 @@ func variadicElem(t *Type) *Type {
 	return nil
 }
 
-// bindGeneric records what an argument teaches about a generic parameter.
-// Conflicting lessons downgrade the parameter to any (no error), which keeps
-// the unifier miniature: it infers, it never constrains.
+// bindGeneric records what an argument teaches about the generic parameters
+// inside a formal annotation, descending structurally: `{v: T}` against
+// `{v = 1}` binds T to number. Conflicting lessons downgrade the parameter
+// to any (no error), which keeps the unifier miniature: it infers, it never
+// constrains.
 func (c *Checker) bindGeneric(binds map[string]*Type, formal, actual *Type) {
-	formal = formal.Deref()
-	if formal == nil || formal.Kind != KGeneric || IsAny(actual) {
+	if formal == nil || IsAny(actual) {
 		return
 	}
-	if prev, ok := binds[formal.Generic]; ok {
+	formal = formal.Deref()
+	switch formal.Kind {
+	case KGeneric:
+		c.bindVar(binds, formal.Generic, actual)
+	case KUnion:
+		if ad := actual.Deref(); ad.Kind == KUnion && len(ad.Parts) == len(formal.Parts) {
+			for i, fp := range formal.Parts {
+				c.bindGeneric(binds, fp, ad.Parts[i])
+			}
+		}
+	case KTable:
+		if ad := actual.Deref(); ad.Kind == KTable {
+			for _, fp := range formal.Props {
+				if at := ad.prop(fp.Name); at != nil {
+					c.bindGeneric(binds, fp.Type, at)
+				}
+			}
+			if formal.Indexer != nil && ad.Indexer != nil {
+				c.bindGeneric(binds, formal.Indexer.Val, ad.Indexer.Val)
+			}
+		}
+	case KVariadic:
+		if formal.Elem != nil {
+			if ad := actual.Deref(); ad.Kind == KVariadic && ad.Elem != nil {
+				c.bindGeneric(binds, formal.Elem, ad.Elem)
+			}
+		}
+	}
+}
+
+// bindVar is bindGeneric at a single parameter: one lesson per name.
+func (c *Checker) bindVar(binds map[string]*Type, name string, actual *Type) {
+	if IsAny(actual) {
+		return
+	}
+	if prev, ok := binds[name]; ok {
 		if prev == actual {
 			return
 		}
@@ -2068,13 +2158,13 @@ func (c *Checker) bindGeneric(binds map[string]*Type, formal, actual *Type) {
 			return // the earlier (wider or equal) lesson stands
 		}
 		if c.assignable(prev, actual) {
-			binds[formal.Generic] = actual // narrow to the more specific one
+			binds[name] = actual // narrow to the more specific one
 			return
 		}
-		binds[formal.Generic] = Any
+		binds[name] = Any
 		return
 	}
-	binds[formal.Generic] = actual
+	binds[name] = actual
 }
 
 // substGeneric applies recorded bindings to a type.
@@ -2088,6 +2178,21 @@ func substGeneric(t *Type, binds map[string]*Type) *Type {
 			return v
 		}
 		return Any
+	case KRef:
+		if t.Ref == nil {
+			return t
+		}
+		args := make([]*Type, len(t.Ref.Args))
+		changed := false
+		for i, arg := range t.Ref.Args {
+			na := substGeneric(arg, binds)
+			changed = changed || na != arg
+			args[i] = na
+		}
+		if !changed {
+			return t
+		}
+		return &Type{Kind: KRef, Ref: &Ref{Name: t.Ref.Name, Alias: t.Ref.Alias, Args: args}}
 	case KUnion, KInter:
 		out := &Type{Kind: t.Kind, Parts: make([]*Type, len(t.Parts))}
 		for i, p := range t.Parts {
