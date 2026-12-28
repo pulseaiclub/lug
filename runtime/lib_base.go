@@ -307,10 +307,3 @@ func baseGetmetatable(env *Env, args []Value) []Value {
 func baseCollectgarbage(env *Env, args []Value) []Value {
 	return []Value{Int(0)}
 }
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
