@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 )
 
 // Library installs one library into an environment.
@@ -29,6 +30,8 @@ type Env struct {
 	strlib   *Table
 	ctx      context.Context
 	loader   LoaderFunc
+	pkgMu    sync.Mutex
+	loading  map[string]bool // in-progress require calls, not visible in package.loaded
 	exitHook func(code int)
 
 	// The interpreter's call chain (see frames.go): the main chain lives in
@@ -51,6 +54,26 @@ type Env struct {
 	// side writes it before handing control over and reads it after taking
 	// control back (see lib_coroutine.go).
 	curCo *Coroutine
+
+	// depth tracks the active calls on the main execution chain. Coroutine
+	// chains use their own counter so a suspended coroutine cannot poison a
+	// later execution on this Env.
+	depth atomic.Int64
+}
+
+// EnterDepth accounts for one interpreted call and returns its depth and a
+// bound release function. Binding the release to the selected chain matters
+// when a coroutine is closed while its body is unwinding.
+func (e *Env) EnterDepth() (int64, func()) {
+	if e == nil {
+		return 0, func() {}
+	}
+	counter := &e.depth
+	if co := currentCoroutine(e); co != nil {
+		counter = &co.depth
+	}
+	n := counter.Add(1)
+	return n, func() { counter.Add(-1) }
 }
 
 // Context returns the environment's context. It is context.Background unless
@@ -79,12 +102,7 @@ func (e *Env) ExitHook() func(code int) { return e.exitHook }
 
 // New creates an Env with the full standard library installed. It keeps the
 // process-wide loader compatibility behavior used by older callers.
-func New() *Env {
-	return NewWithOptions(EnvOptions{
-		Libraries: DefaultLibraries(),
-		Loader:    loader,
-	})
-}
+func New() *Env { return NewWithLoader(installedLoader()) }
 
 // NewCore creates an environment without standard libraries or a loader.
 func NewCore() *Env { return NewWithOptions(EnvOptions{}) }
@@ -92,7 +110,7 @@ func NewCore() *Env { return NewWithOptions(EnvOptions{}) }
 // NewWithLibraries creates an environment with exactly the supplied libraries.
 // The process-wide loader is used when LoadLibrary is among the libraries.
 func NewWithLibraries(libs ...Library) *Env {
-	return NewWithOptions(EnvOptions{Libraries: libs, Loader: loader})
+	return NewWithOptions(EnvOptions{Libraries: libs, Loader: installedLoader()})
 }
 
 // NewWithLoader creates a full environment using loader for Lua-level loading.

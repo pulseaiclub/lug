@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // LockfileName is the tree's lockfile, next to the installed packages. It
@@ -57,6 +58,19 @@ func loadLockfile(path string) (*Lockfile, error) {
 	if lock.Dependencies == nil {
 		lock.Dependencies = map[string]*LockedPackage{}
 	}
+	for key, entry := range lock.Dependencies {
+		if entry == nil || key != strings.ToLower(key) || !validPackageName(key) || entry.Name != key || !validPackageName(entry.Name) || !validPackageVersion(entry.Version) {
+			return nil, fmt.Errorf("%s contains an invalid package or version path", path)
+		}
+		if !validPackageName(entry.Name) || !validPackageVersion(entry.Version) {
+			return nil, fmt.Errorf("%s contains an invalid package path", path)
+		}
+		for _, dep := range entry.Dependencies {
+			if !validPackageName(dep) {
+				return nil, fmt.Errorf("%s contains an invalid dependency name %q", path, dep)
+			}
+		}
+	}
 	return &lock, nil
 }
 
@@ -90,7 +104,25 @@ func saveLockfile(path string, lock *Lockfile) error {
 
 // packageDir is one installed package: <root>/<name>/<version>.
 func packageDir(root, name, version string) string {
-	return filepath.Join(root, name, version)
+	path := filepath.Join(root, name, version)
+	if !contains(root, path) {
+		return filepath.Join(root, "__invalid_package_path__")
+	}
+	return path
+}
+
+func validatePackagePath(root, name, version string) (string, error) {
+	if !validPackageName(name) || !validPackageVersion(version) {
+		return "", fmt.Errorf("invalid package path %q/%q", name, version)
+	}
+	path := packageDir(root, name, version)
+	if !contains(root, path) {
+		return "", fmt.Errorf("package path escapes root")
+	}
+	if err := rejectSymlinkPath(root, path); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 // srcDir is where a package's Lua modules are installed.
@@ -115,7 +147,11 @@ func prune(root string, lock *Lockfile) ([]string, error) {
 		if keep[name] {
 			continue
 		}
-		if err := os.RemoveAll(packageDir(root, name, entry.Version)); err != nil {
+		path, err := validatePackagePath(root, name, entry.Version)
+		if err != nil {
+			return removed, err
+		}
+		if err := os.RemoveAll(path); err != nil {
 			return removed, err
 		}
 		// Also drop the package's parent directory when it held only this
@@ -166,8 +202,10 @@ func isEmptyDir(path string) (bool, error) {
 }
 
 // pathPatterns builds the package.path additions for the tree: one src/?.lua
-// and src/?/init.lua pair per installed package, in name order.
-func pathPatterns(root string, lock *Lockfile) []string {
+// and src/?/init.lua pair per installed package, in name order. Every package
+// path is revalidated against the tree, so a lockfile entry cannot redirect
+// module loading through a symlink or outside root.
+func pathPatterns(root string, lock *Lockfile) ([]string, error) {
 	names := make([]string, 0, len(lock.Dependencies))
 	for name := range lock.Dependencies {
 		names = append(names, name)
@@ -176,11 +214,14 @@ func pathPatterns(root string, lock *Lockfile) []string {
 	var patterns []string
 	for _, name := range names {
 		entry := lock.Dependencies[name]
+		if _, err := validatePackagePath(root, name, entry.Version); err != nil {
+			return nil, err
+		}
 		src := srcDir(root, name, entry.Version)
 		patterns = append(patterns,
 			filepath.ToSlash(filepath.Join(src, "?.lua")),
 			filepath.ToSlash(filepath.Join(src, "?", "init.lua")),
 		)
 	}
-	return patterns
+	return patterns, nil
 }

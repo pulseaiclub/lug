@@ -21,6 +21,11 @@ import (
 // maxDownload caps one HTTP download, so a runaway URL cannot exhaust memory.
 const maxDownload = 256 << 20
 
+const (
+	maxArchiveBytes   = 256 << 20
+	maxArchiveEntries = 10000
+)
+
 // getURL fetches a URL over HTTPS/HTTP following ctx. With a non-empty
 // cacheDir the response body is cached on disk under its URL hash, so a
 // resolution pass and an install pass (or a reinstall) download once.
@@ -110,24 +115,40 @@ func unpackZip(data []byte, dir string) error {
 	if err != nil {
 		return fmt.Errorf("cannot unzip: %v", err)
 	}
-	// The archive is unpacked verbatim; a wrapping directory (GitHub
-	// exports, name-version tarballs) is narrowed later by the tree pick,
-	// which never mistakes a real layout directory like lua/ for a wrapper.
+	var total int64
+	entries := 0
 	sawFile := false
 	for _, f := range reader.File {
-		if strings.HasSuffix(f.Name, "/") {
-			continue // explicit directory entries carry no content
+		entries++
+		if entries > maxArchiveEntries {
+			return fmt.Errorf("zip archive has more than %d entries", maxArchiveEntries)
 		}
-		name := f.Name
-		if name == "" {
+		name, err := safeArchivePath(f.Name)
+		if err != nil {
+			return fmt.Errorf("zip entry %q: %v", f.Name, err)
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("zip entry %q is a symlink", f.Name)
+		}
+		if f.FileInfo().IsDir() {
+			if err := rejectSymlinkPath(dir, filepath.Join(dir, name)); err != nil {
+				return fmt.Errorf("zip entry %q: %v", f.Name, err)
+			}
+			if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
+				return err
+			}
 			continue
 		}
-		name = filepath.Clean(name)
-		if !contains(dir, filepath.Join(dir, name)) {
-			return fmt.Errorf("zip entry %q escapes the target directory", f.Name)
+		if f.UncompressedSize64 > uint64(maxArchiveBytes) || f.UncompressedSize64 > uint64(maxDownload) {
+			return fmt.Errorf("zip entry %q exceeds the %d MiB limit", f.Name, maxDownload>>20)
 		}
-		sawFile = true
+		if total+int64(f.UncompressedSize64) > maxArchiveBytes {
+			return fmt.Errorf("zip archive exceeds the %d MiB extraction limit", maxArchiveBytes>>20)
+		}
 		target := filepath.Join(dir, name)
+		if err := rejectSymlinkPath(dir, target); err != nil {
+			return fmt.Errorf("zip entry %q: %v", f.Name, err)
+		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
@@ -135,17 +156,31 @@ func unpackZip(data []byte, dir string) error {
 		if err != nil {
 			return fmt.Errorf("cannot unzip %q: %v", f.Name, err)
 		}
-		data, err := io.ReadAll(io.LimitReader(rc, maxDownload+1))
-		rc.Close()
+		out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 		if err != nil {
-			return fmt.Errorf("cannot unzip %q: %v", f.Name, err)
-		}
-		if len(data) > maxDownload {
-			return fmt.Errorf("zip entry %q exceeds the %d MiB limit", f.Name, maxDownload>>20)
-		}
-		if err := os.WriteFile(target, data, 0o644); err != nil {
+			rc.Close()
 			return err
 		}
+		n, copyErr := io.Copy(out, io.LimitReader(rc, maxDownload+1))
+		closeOutErr := out.Close()
+		closeErr := rc.Close()
+		if copyErr != nil {
+			return fmt.Errorf("cannot unzip %q: %v", f.Name, copyErr)
+		}
+		if closeOutErr != nil {
+			return fmt.Errorf("cannot unzip %q: %v", f.Name, closeOutErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("cannot unzip %q: %v", f.Name, closeErr)
+		}
+		if n != int64(f.UncompressedSize64) {
+			return fmt.Errorf("zip entry %q is truncated", f.Name)
+		}
+		if n > maxDownload {
+			return fmt.Errorf("zip entry %q exceeds the %d MiB limit", f.Name, maxDownload>>20)
+		}
+		total += n
+		sawFile = true
 	}
 	if !sawFile {
 		return fmt.Errorf("the archive is empty")
@@ -164,11 +199,9 @@ func unpackTar(data []byte, gzipped bool, dir string) error {
 		reader = zr
 	}
 	tr := tar.NewReader(reader)
-	type entry struct {
-		name string
-		data []byte
-	}
-	var entries []entry
+	entries := 0
+	var total int64
+	sawFile := false
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -177,44 +210,110 @@ func unpackTar(data []byte, gzipped bool, dir string) error {
 		if err != nil {
 			return fmt.Errorf("cannot untar: %v", err)
 		}
+		entries++
+		if entries > maxArchiveEntries {
+			return fmt.Errorf("tar archive has more than %d entries", maxArchiveEntries)
+		}
+		name, pathErr := safeArchivePath(hdr.Name)
+		if pathErr != nil {
+			return fmt.Errorf("tar entry %q: %v", hdr.Name, pathErr)
+		}
 		if hdr.Typeflag == tar.TypeDir {
+			if err := rejectSymlinkPath(dir, filepath.Join(dir, name)); err != nil {
+				return fmt.Errorf("tar entry %q: %v", hdr.Name, err)
+			}
+			if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
+				return err
+			}
 			continue
 		}
-		if hdr.Typeflag != tar.TypeReg {
-			continue // directories carry no content; symlinks are not honored
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+			return fmt.Errorf("tar entry %q has unsupported type", hdr.Name)
 		}
-		data, err := io.ReadAll(io.LimitReader(tr, maxDownload))
-		if err != nil {
-			return fmt.Errorf("cannot untar %q: %v", hdr.Name, err)
+		if hdr.Size < 0 || hdr.Size > maxDownload {
+			return fmt.Errorf("tar entry %q exceeds the %d MiB limit", hdr.Name, maxDownload>>20)
 		}
-		entries = append(entries, entry{name: hdr.Name, data: data})
-	}
-	if len(entries) == 0 {
-		return fmt.Errorf("the archive is empty")
-	}
-	// Unpacked verbatim; see unpackZip for why no leading directory is
-	// stripped here.
-	for _, e := range entries {
-		name := e.name
-		name = filepath.Clean(filepath.FromSlash(name))
-		if name == "." || strings.HasPrefix(name, "..") {
-			return fmt.Errorf("tar entry %q escapes the target directory", e.name)
+		if total+hdr.Size > maxArchiveBytes {
+			return fmt.Errorf("tar archive exceeds the %d MiB extraction limit", maxArchiveBytes>>20)
 		}
 		target := filepath.Join(dir, name)
-		if !contains(dir, target) {
-			return fmt.Errorf("tar entry %q escapes the target directory", e.name)
+		if err := rejectSymlinkPath(dir, target); err != nil {
+			return fmt.Errorf("tar entry %q: %v", hdr.Name, err)
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(target, e.data, 0o644); err != nil {
+		out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+		if err != nil {
 			return err
+		}
+		n, copyErr := io.CopyN(out, tr, hdr.Size)
+		closeErr := out.Close()
+		if copyErr != nil {
+			return fmt.Errorf("cannot untar %q: %v", hdr.Name, copyErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("cannot untar %q: %v", hdr.Name, closeErr)
+		}
+		if n != hdr.Size {
+			return fmt.Errorf("tar entry %q is truncated", hdr.Name)
+		}
+		total += n
+		sawFile = true
+	}
+	if !sawFile {
+		return fmt.Errorf("the archive is empty")
+	}
+	return nil
+}
+
+func safeArchivePath(name string) (string, error) {
+	if name == "" || strings.IndexByte(name, 0) >= 0 || strings.Contains(name, "\\") || filepath.IsAbs(name) {
+		return "", fmt.Errorf("invalid path")
+	}
+	clean := filepath.Clean(filepath.FromSlash(name))
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path escapes the target directory")
+	}
+	return clean, nil
+}
+
+func rejectSymlinkPath(root, path string) error {
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	pathAbs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	if !contains(rootAbs, pathAbs) {
+		return fmt.Errorf("path escapes the root")
+	}
+	rel, err := filepath.Rel(rootAbs, pathAbs)
+	if err != nil {
+		return err
+	}
+	cur := rootAbs
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "." || part == "" {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("path contains symlink %q", cur)
 		}
 	}
 	return nil
 }
 
-// gitClone clones url at ref (tag or branch; empty means the default branch)
 // into dir and returns the checked-out commit. It shells out to the git
 // binary: lug has zero Go dependencies, and git is the only way to speak the
 // protocol without one.

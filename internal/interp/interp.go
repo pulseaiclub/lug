@@ -18,8 +18,6 @@
 package interp
 
 import (
-	"sync/atomic"
-
 	"github.com/pulseaiclub/lug/internal/ast"
 	"github.com/pulseaiclub/lug/internal/parser"
 	lg "github.com/pulseaiclub/lug/runtime"
@@ -33,9 +31,8 @@ const maxDepth = 20000
 // Program is a parsed script plus its recursion counter. Compile once and run
 // many times: parsing is the expensive part.
 type Program struct {
-	src   string
-	file  *ast.File
-	depth atomic.Int64
+	src  string
+	file *ast.File
 	// top wraps the chunk's statements so they share the block counts below.
 	top *ast.Block
 	// locals is how many locals each block can hold, which preallocates scopes
@@ -282,14 +279,14 @@ func (p *Program) Source() string { return p.src }
 // fresh top-level scope.
 func (p *Program) Chunk() lg.Fn {
 	return func(env *lg.Env, args []lg.Value) []lg.Value {
-		n := p.depth.Add(1)
-		defer p.depth.Add(-1)
+		n, leaveDepth := env.EnterDepth()
+		defer leaveDepth()
 		if n > maxDepth {
 			lg.Errorf("%s: stack overflow (interpreted call depth exceeds %d)", p.src, maxDepth)
 		}
 		if env != nil {
-			env.PushChunk(p.src)
-			defer env.PopFrame()
+			pop := env.PushChunkBound(p.src)
+			defer pop()
 		}
 		f := &frame{prog: p, env: env, args: args, scope: newScope(nil, p.locals[p.top])}
 		return f.run(p.top)
@@ -927,13 +924,13 @@ func (f *frame) funcValue(name string, params []string, vararg bool, body *ast.B
 		if env == nil {
 			env = defEnv
 		}
-		n := prog.depth.Add(1)
-		defer prog.depth.Add(-1)
+		n, leaveDepth := env.EnterDepth()
+		defer leaveDepth()
 		if n > maxDepth {
 			lg.Errorf("stack overflow (interpreted call depth exceeds %d)", maxDepth)
 		}
-		env.PushFrame(prog.src, name)
-		defer env.PopFrame()
+		pop := env.PushFrameBound(prog.src, name)
+		defer pop()
 		nf := frame{prog: prog, env: env, args: args}
 		nf.scope = newScope(parent, len(params)+prog.locals[body])
 		for i, p := range params {

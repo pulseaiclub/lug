@@ -7,48 +7,47 @@ package runtime
 //   - userdata: __index metamethod, then Go reflection (fields/methods);
 //   - anything else: error.
 func Index(env *Env, t, k Value) Value {
+	return index(env, t, k, make(map[*Table]bool), make(map[*Userdata]bool))
+}
+
+func index(env *Env, t, k Value, seenTables map[*Table]bool, seenUserdata map[*Userdata]bool) Value {
 	switch t.kind {
 	case KindTable:
 		tb := t.ptr.(*Table)
 		if v := tb.Get(k); !v.IsNil() {
 			return v
 		}
-		m := tb.meta
-		for m != nil {
-			h := m.Get(String("__index"))
-			if h.IsNil() {
-				return Nil
-			}
-			switch h.kind {
-			case KindTable:
-				hb := h.ptr.(*Table)
-				if v := hb.Get(k); !v.IsNil() {
-					return v
-				}
-				if hb == tb { // self-referential __index guard
-					return Nil
-				}
-				m = hb.meta
-			case KindFunction:
-				return Call1(env, h, []Value{t, k})
-			case KindUserdata:
-				return Index(env, h, k)
-			default:
-				return Nil
-			}
+		if seenTables[tb] {
+			ErrorString("loop in gettable")
 		}
-		return Nil
+		seenTables[tb] = true
+		if tb.meta == nil {
+			return Nil
+		}
+		h := tb.meta.Get(String("__index"))
+		switch h.kind {
+		case KindTable, KindUserdata:
+			return index(env, h, k, seenTables, seenUserdata)
+		case KindFunction:
+			return Call1(env, h, []Value{t, k})
+		default:
+			return Nil
+		}
 	case KindString:
 		return env.strlib.Get(k)
 	case KindUserdata:
 		u := t.ptr.(*Userdata)
+		if seenUserdata[u] {
+			ErrorString("loop in gettable")
+		}
+		seenUserdata[u] = true
 		if u.meta != nil {
 			h := u.meta.Get(String("__index"))
 			switch h.kind {
 			case KindFunction:
 				return Call1(env, h, []Value{t, k})
 			case KindTable, KindUserdata:
-				return Index(env, h, k)
+				return index(env, h, k, seenTables, seenUserdata)
 			}
 		}
 		if v, ok := userdataIndex(env, u, k); ok {
@@ -63,17 +62,29 @@ func Index(env *Env, t, k Value) Value {
 // SetIndex performs t[k] = v with __newindex semantics: the metamethod only
 // fires when the key is absent from the table.
 func SetIndex(env *Env, t, k, v Value) {
+	setIndex(env, t, k, v, make(map[*Table]bool), make(map[*Userdata]bool))
+}
+
+func setIndex(env *Env, t, k, v Value, seenTables map[*Table]bool, seenUserdata map[*Userdata]bool) {
 	switch t.kind {
 	case KindTable:
 		tb := t.ptr.(*Table)
-		if tb.Get(k).IsNil() && tb.meta != nil {
+		if !tb.Get(k).IsNil() {
+			tb.Set(k, v)
+			return
+		}
+		if seenTables[tb] {
+			ErrorString("loop in settable")
+		}
+		seenTables[tb] = true
+		if tb.meta != nil {
 			h := tb.meta.Get(String("__newindex"))
 			switch h.kind {
 			case KindFunction:
 				Call(env, h, []Value{t, k, v})
 				return
 			case KindTable, KindUserdata:
-				SetIndex(env, h, k, v)
+				setIndex(env, h, k, v, seenTables, seenUserdata)
 				return
 			}
 		}
@@ -81,6 +92,10 @@ func SetIndex(env *Env, t, k, v Value) {
 		return
 	case KindUserdata:
 		u := t.ptr.(*Userdata)
+		if seenUserdata[u] {
+			ErrorString("loop in settable")
+		}
+		seenUserdata[u] = true
 		if u.meta != nil {
 			h := u.meta.Get(String("__newindex"))
 			switch h.kind {
@@ -88,7 +103,7 @@ func SetIndex(env *Env, t, k, v Value) {
 				Call(env, h, []Value{t, k, v})
 				return
 			case KindTable, KindUserdata:
-				SetIndex(env, h, k, v)
+				setIndex(env, h, k, v, seenTables, seenUserdata)
 				return
 			}
 		}
@@ -163,7 +178,7 @@ func Concat(env *Env, a, b Value) Value {
 	if aok && bok {
 		return String(as + bs)
 	}
-	if r := metaBin(env, "__concat", a, b); !r.IsNil() {
+	if r, ok := metaBin(env, "__concat", a, b); ok {
 		return r
 	}
 	bad := a

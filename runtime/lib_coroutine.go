@@ -3,6 +3,7 @@ package runtime
 import (
 	"runtime"
 	"sync"
+	"sync/atomic"
 )
 
 // Coroutines with Lua semantics, one goroutine per coroutine.
@@ -50,12 +51,14 @@ type Coroutine struct {
 	started bool // body goroutine has been launched
 
 	frames []traceFrame // the body's call chain while suspended (see frames.go)
+	depth  atomic.Int64 // active interpreted calls in this coroutine chain
 
 	fn  Fn   // the body as given to create
 	env *Env // the Env captured by create; the body runs against it
 
 	resumeCh chan *coResume // resumer -> body: arguments, or a kill marker
 	yieldCh  chan coEvent   // body -> resumer: yielded, returned or failed
+	done     chan struct{}  // closed after body defers and frame cleanup complete
 }
 
 // coState is the internal status of a Coroutine; the names are the strings
@@ -179,6 +182,7 @@ func newCoroutine(env *Env, f Value, from string) *Coroutine {
 		env:      env,
 		resumeCh: make(chan *coResume),
 		yieldCh:  make(chan coEvent),
+		done:     make(chan struct{}),
 	}
 	if body != nil {
 		co.fn = body.Fn
@@ -204,6 +208,9 @@ func coroutineResume(env *Env, args []Value) []Value {
 // {true, results...} when the body yields or finishes, and {false, err} when
 // the body raised an error or co cannot be resumed (dead, or not suspended).
 func (co *Coroutine) resume(env *Env, args []Value) []Value {
+	if env != co.env {
+		return []Value{False, String("cannot resume coroutine from a different environment")}
+	}
 	// Status check and transition happen under the mutex; the channel
 	// handshake happens outside it so that resuming a coroutine that is not
 	// suspended is refused instead of deadlocking.
@@ -244,6 +251,9 @@ func (co *Coroutine) resume(env *Env, args []Value) []Value {
 	if ev.kind == coYielded {
 		co.setState(coSuspended)
 	} else {
+		// The body reports before its deferred cleanup runs. Wait for that
+		// cleanup before restoring the resumer's frame chain.
+		<-co.done
 		co.setState(coDead)
 	}
 
@@ -257,17 +267,36 @@ func (co *Coroutine) resume(env *Env, args []Value) []Value {
 // the outcome on yieldCh; Lua errors and Go panics are captured here and
 // never propagate on this goroutine.
 func (co *Coroutine) body() {
+	reported := false
+	defer func() {
+		// runtime.Goexit does not reach Protect's return path. Report it here
+		// so a resumer is never left waiting forever. A close-triggered
+		// Goexit follows an already reported yield and only needs cleanup.
+		if !reported && !co.isKilled() {
+			co.yieldCh <- coEvent{kind: coFailed, err: &LuaError{Value: String("coroutine body exited")}}
+		}
+		close(co.done)
+	}()
+
 	msg := <-co.resumeCh
 	if msg.kill {
-		return // closed while suspended; the goroutine simply exits
+		return // defensive: close normally only kills a yielded body
 	}
 	var results []Value
 	err := Protect(func() { results = co.fn(co.env, msg.args) })
 	if err != nil {
+		reported = true
 		co.yieldCh <- coEvent{kind: coFailed, err: err}
 		return
 	}
+	reported = true
 	co.yieldCh <- coEvent{kind: coReturned, vals: results}
+}
+
+func (co *Coroutine) isKilled() bool {
+	co.mu.Lock()
+	defer co.mu.Unlock()
+	return co.state == coDead
 }
 
 // coroutineYield suspends the running coroutine, handing vals to its
@@ -304,9 +333,11 @@ func (co *Coroutine) close() (Value, Value) {
 	started := co.started
 	co.mu.Unlock()
 	if started {
-		// Break the suspended body out of its wait; it exits instead of
-		// reporting, so nothing answers on yieldCh.
+		// Break the suspended body out of its wait and wait until its deferred
+		// frame pops and other cleanup has completed. Do not let a later main
+		// execution observe the target's frames half-unwound.
 		co.resumeCh <- coKill
+		<-co.done
 	}
 	return True, Nil
 }

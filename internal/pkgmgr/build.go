@@ -18,7 +18,10 @@ func (m *Manager) installNode(ctx context.Context, node *resolved) (string, erro
 	if node.version.Raw == "" {
 		return "", fmt.Errorf("package %s has no resolvable version; refusing to install it unversioned", node.name)
 	}
-	dir := packageDir(m.Root, node.name, node.version.Raw)
+	dir, err := validatePackagePath(m.Root, node.name, node.version.Raw)
+	if err != nil {
+		return "", err
+	}
 	// The sources land in work/unpacked; the finished package assembles in
 	// work/dest and is swapped into place. A failure anywhere above leaves
 	// the installed tree untouched, and nothing of the source tree bleeds
@@ -100,9 +103,14 @@ func (m *Manager) installNode(ctx context.Context, node *resolved) (string, erro
 	// existing subdirectory.
 	tree := unpacked
 	if spec.Source.Dir != "" {
-		if sub := filepath.Join(tree, filepath.FromSlash(spec.Source.Dir)); dirExists(sub) {
-			tree = sub
+		sub := filepath.Join(tree, filepath.FromSlash(spec.Source.Dir))
+		if !contains(tree, sub) || !dirExists(sub) {
+			return "", fmt.Errorf("source.dir %q is outside or missing from the unpacked source", spec.Source.Dir)
 		}
+		if err := rejectSymlinkPath(tree, sub); err != nil {
+			return "", fmt.Errorf("source.dir %q uses a symlink: %v", spec.Source.Dir, err)
+		}
+		tree = sub
 	}
 	if spec.Build.Native {
 		return "", fmt.Errorf("package %s needs native compilation (C code or the %q build backend), which lug cannot run; it needs a real Lua with C modules",
@@ -130,10 +138,16 @@ func (m *Manager) installNode(ctx context.Context, node *resolved) (string, erro
 			os.WriteFile(filepath.Join(dest, "rockspec"), data, 0o644)
 		}
 	}
+	if _, err := validatePackagePath(m.Root, node.name, node.version.Raw); err != nil {
+		return "", err
+	}
 	if err := os.RemoveAll(dir); err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return "", err
+	}
+	if _, err := validatePackagePath(m.Root, node.name, node.version.Raw); err != nil {
 		return "", err
 	}
 	if err := os.Rename(dest, dir); err != nil {
@@ -227,8 +241,11 @@ func installModules(tree, src, name string, explicit map[string]string) error {
 		var err error
 		for _, candidate := range candidates {
 			from := filepath.Join(candidate, filepath.FromSlash(rel))
-			if !contains(candidate, from) {
+			if !contains(candidate, from) || !validRelativePath(rel) {
 				return fmt.Errorf("module %q points outside the package (%q)", module, rel)
+			}
+			if err := rejectSymlinkPath(candidate, from); err != nil {
+				return fmt.Errorf("module %q uses an unsafe source path: %v", module, err)
 			}
 			data, err = os.ReadFile(from)
 			if err == nil {
