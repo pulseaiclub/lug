@@ -72,7 +72,7 @@ func strRep(env *Env, args []Value) []Value {
 	n := int64(checkNum("rep", args, 1))
 	sep := ""
 	if len(args) >= 3 && !args[2].IsNil() {
-		sep = checkStr("rep", args, 3-1)
+		sep = checkStr("rep", args, 2)
 	}
 	if n <= 0 {
 		return []Value{String("")}
@@ -171,7 +171,7 @@ func capsToValues(s string, caps [][2]int) []Value {
 
 func strFind(env *Env, args []Value) []Value {
 	s := checkStr("find", args, 0)
-	pat := checkStr("find", args, 2-1)
+	pat := checkStr("find", args, 1)
 	init := patInit(args, 3, "find", len(s))
 	plain := len(args) >= 4 && args[3].Truth()
 	if init > len(s)+1 {
@@ -198,7 +198,7 @@ func strFind(env *Env, args []Value) []Value {
 
 func strMatch(env *Env, args []Value) []Value {
 	s := checkStr("match", args, 0)
-	pat := checkStr("match", args, 2-1)
+	pat := checkStr("match", args, 1)
 	init := patInit(args, 3, "match", len(s))
 	if init > len(s)+1 {
 		return nil
@@ -218,7 +218,7 @@ func strMatch(env *Env, args []Value) []Value {
 
 func strGmatch(env *Env, args []Value) []Value {
 	s := checkStr("gmatch", args, 0)
-	pat := checkStr("gmatch", args, 2-1)
+	pat := checkStr("gmatch", args, 1)
 	pos := 0
 	return []Value{NewClosure(func(env *Env, _ []Value) []Value {
 		for pos <= len(s) {
@@ -245,7 +245,7 @@ func strGmatch(env *Env, args []Value) []Value {
 
 func strGsub(env *Env, args []Value) []Value {
 	s := checkStr("gsub", args, 0)
-	pat := checkStr("gsub", args, 2-1)
+	pat := checkStr("gsub", args, 1)
 	repl := Arg(args, 2)
 	maxN := -1
 	if len(args) >= 4 && !args[3].IsNil() {
