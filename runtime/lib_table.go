@@ -1,7 +1,7 @@
 package runtime
 
 import (
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -167,11 +167,20 @@ func installTable(e *Env) {
 		for i := range items {
 			items[i] = t.Get(Number(float64(i + 1)))
 		}
-		sort.SliceStable(items, func(x, y int) bool {
+		less := func(a, b Value) bool {
 			if comp.IsNil() {
-				return LT(env, items[x], items[y])
+				return LT(env, a, b)
 			}
-			return Call1(env, comp, []Value{items[x], items[y]}).Truth()
+			return Call1(env, comp, []Value{a, b}).Truth()
+		}
+		slices.SortStableFunc(items, func(a, b Value) int {
+			if less(a, b) {
+				return -1
+			}
+			if less(b, a) {
+				return 1
+			}
+			return 0
 		})
 		for i, v := range items {
 			t.Set(Number(float64(i+1)), v)

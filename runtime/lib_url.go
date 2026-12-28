@@ -1,8 +1,9 @@
 package runtime
 
 import (
+	"maps"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -86,7 +87,7 @@ func urlQuery(t *Table) string {
 		}
 		keys = append(keys, k.Str())
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	var parts []string
 	add := func(key, value string) {
 		parts = append(parts, url.QueryEscape(key)+"="+url.QueryEscape(value))
@@ -153,11 +154,7 @@ func urlParseQuery(raw string) *Table {
 		Errorf("url.parse_query: %v", err)
 	}
 	t := NewTable()
-	keys := make([]string, 0, len(values))
-	for k := range values {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(values))
 	for _, k := range keys {
 		v := values[k]
 		t.Set(String(k), String(v[len(v)-1]))

@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -255,11 +256,7 @@ func jsonToValue(v any) Value {
 	case map[string]any:
 		// Keys sorted: Go maps iterate randomly, and lug tables keep insertion
 		// order, so sorting is what makes pairs() deterministic here.
-		keys := make([]string, 0, len(x))
-		for k := range x {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
+		keys := slices.Sorted(maps.Keys(x))
 		t := NewTable()
 		for _, k := range keys {
 			t.Set(String(k), jsonToValue(x[k]))
