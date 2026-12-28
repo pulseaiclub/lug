@@ -20,6 +20,9 @@ func NewClosure(fn Fn, name string) Value {
 // Call invokes f with args. Panics with *LuaError when f is not callable.
 // Tables and userdata with a __call metamethod are called through it.
 func Call(env *Env, f Value, args []Value) []Value {
+	if env != nil {
+		env.CheckOpen()
+	}
 	switch f.kind {
 	case KindFunction:
 		return f.ptr.(*Closure).Fn(env, args)

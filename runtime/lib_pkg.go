@@ -50,7 +50,7 @@ func defaultPkgRoot() string {
 	return filepath.Join(cwd, ".lug")
 }
 
-func pkgCtx(e *Env) context.Context { return e.Context() }
+func pkgCtx(e *Env) (context.Context, context.CancelFunc) { return e.operationContext() }
 
 // pkgAdd implements pkg.add: request strings and/or one options table.
 func pkgAdd(e *Env, m *pkgmgr.Manager, args []Value) []Value {
@@ -89,7 +89,9 @@ func pkgAdd(e *Env, m *pkgmgr.Manager, args []Value) []Value {
 	if !haveTable && len(opts.Reqs) == 0 {
 		ErrorString("bad argument #1 to 'pkg.add' (a request string like \"penlight >= 1.0\", or an options table, is required)")
 	}
-	added, err := m.Add(pkgCtx(e), opts)
+	ctx, cancel := pkgCtx(e)
+	defer cancel()
+	added, err := m.Add(ctx, opts)
 	if err != nil {
 		ErrorString(err.Error())
 	}
@@ -109,7 +111,9 @@ func pkgRemove(e *Env, m *pkgmgr.Manager, args []Value) []Value {
 	if !ok || name == "" {
 		Errorf("bad argument #1 to 'pkg.remove' (string expected, got %s)", Arg(args, 0).Type())
 	}
-	removed, err := m.Remove(pkgCtx(e), name)
+	ctx, cancel := pkgCtx(e)
+	defer cancel()
+	removed, err := m.Remove(ctx, name)
 	if err != nil {
 		ErrorString(err.Error())
 	}

@@ -3,6 +3,7 @@ package runtime
 import (
 	"fmt"
 	"os"
+	"sync/atomic"
 )
 
 // LoaderFunc compiles Lua source into a callable at run time. The lug package
@@ -11,16 +12,20 @@ import (
 // runtime package does not pay for the interpreter and does not get them.
 type LoaderFunc func(source, chunkname string) (Fn, error)
 
-var loader LoaderFunc
+var defaultLoader atomic.Value // LoaderFunc, including a typed nil to uninstall
 
-// InstallLoader registers the run-time compiler used by load, loadfile and
-// dofile. Environments created afterwards get those globals; existing ones are
-// left alone. It must be called before New, which the lug package does from
-// init.
-func InstallLoader(f LoaderFunc) { loader = f }
+// InstallLoader sets the process-wide compiler for New and NewWithLibraries.
+// Each environment snapshots the default at construction. Use NewWithLoader
+// or NewWithOptions for an isolated choice unaffected by concurrent installs.
+func InstallLoader(f LoaderFunc) { defaultLoader.Store(f) }
+
+func installedLoader() LoaderFunc {
+	f, _ := defaultLoader.Load().(LoaderFunc)
+	return f
+}
 
 // HasLoader reports whether a run-time compiler is installed.
-func HasLoader() bool { return loader != nil }
+func HasLoader() bool { return installedLoader() != nil }
 
 // installLoad registers the run-time loaders when a compiler is available.
 func installLoad(e *Env) {
@@ -46,6 +51,9 @@ func baseLoad(env *Env, args []Value) []Value {
 	fn, err := env.loader(src, name)
 	if err != nil {
 		return []Value{Nil, String(err.Error())}
+	}
+	if fn == nil {
+		return []Value{Nil, String("loader returned nil function")}
 	}
 	return []Value{NewClosure(fn, name)}
 }
@@ -81,6 +89,9 @@ func loadFile(env *Env, args []Value) (Value, error) {
 	fn, err := env.loader(string(data), "@"+path)
 	if err != nil {
 		return Nil, err
+	}
+	if fn == nil {
+		return Nil, fmt.Errorf("loader returned nil function")
 	}
 	return NewClosure(fn, "@"+path), nil
 }

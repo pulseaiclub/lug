@@ -18,8 +18,6 @@
 package interp
 
 import (
-	"sync/atomic"
-
 	"github.com/pulseaiclub/lug/internal/ast"
 	"github.com/pulseaiclub/lug/internal/parser"
 	lg "github.com/pulseaiclub/lug/runtime"
@@ -33,9 +31,8 @@ const maxDepth = 20000
 // Program is a parsed script plus its recursion counter. Compile once and run
 // many times: parsing is the expensive part.
 type Program struct {
-	src   string
-	file  *ast.File
-	depth atomic.Int64
+	src  string
+	file *ast.File
 	// top wraps the chunk's statements so they share the block counts below.
 	top *ast.Block
 	// locals is how many locals each block can hold, which preallocates scopes
@@ -282,18 +279,20 @@ func (p *Program) Source() string { return p.src }
 // fresh top-level scope.
 func (p *Program) Chunk() lg.Fn {
 	return func(env *lg.Env, args []lg.Value) []lg.Value {
-		n := p.depth.Add(1)
-		defer p.depth.Add(-1)
+		if env != nil {
+			env.CheckOpen()
+		}
+		n, leaveDepth := env.EnterDepth()
+		defer leaveDepth()
 		if n > maxDepth {
 			lg.Errorf("%s: stack overflow (interpreted call depth exceeds %d)", p.src, maxDepth)
 		}
 		if env != nil {
-			env.PushChunk(p.src)
-			defer env.PopFrame()
+			pop := env.PushChunkBound(p.src)
+			defer pop()
 		}
 		f := &frame{prog: p, env: env, args: args, scope: newScope(nil, p.locals[p.top])}
-		f.block(p.top)
-		return f.rets
+		return f.run(p.top)
 	}
 }
 
@@ -346,6 +345,38 @@ func (s *scope) declare(name string, v lg.Value) *binding {
 	return &s.vars[len(s.vars)-1]
 }
 
+// capture freezes the visible names in every enclosing block. Only the slice
+// headers are copied: reads and writes still share the original bindings.
+func (s *scope) capture() *scope {
+	if s == nil {
+		return nil
+	}
+	return &scope{parent: s.parent.capture(), vars: s.vars}
+}
+
+// rewind drops n locals on a backward goto. If closures can still see the
+// exited slots, keep the surviving prefix as a parent and allocate a fresh
+// suffix. An earlier jump may already have split this block into segments.
+func (s *scope) rewind(n int, captured bool) *scope {
+	if n == 0 {
+		return s
+	}
+	if !captured {
+		s.vars = s.vars[:len(s.vars)-n]
+		return s
+	}
+	space := cap(s.vars) - len(s.vars) + n
+	for n > len(s.vars) {
+		n -= len(s.vars)
+		s = s.parent
+	}
+	if n == len(s.vars) {
+		return newScope(s.parent, space)
+	}
+	s.vars = s.vars[:len(s.vars)-n]
+	return newScope(s, space)
+}
+
 func (s *scope) lookup(name string) *binding {
 	for sc := s; sc != nil; sc = sc.parent {
 		// Later bindings shadow earlier ones in the same block.
@@ -379,24 +410,32 @@ type frame struct {
 	gotoLbl string     // pending goto target
 }
 
+func (f *frame) run(body *ast.Block) []lg.Value {
+	if f.block(body) == flowGoto {
+		lg.Errorf("no visible label '%s' for goto", f.gotoLbl)
+	}
+	return f.rets
+}
+
 func (f *frame) block(b *ast.Block) flow {
-	var depths map[int]int // binding count at each label, once it has run
 	for pc := 0; pc < len(b.Stmts); pc++ {
-		if _, ok := b.Stmts[pc].(*ast.LabelStmt); ok {
-			if depths == nil {
-				depths = make(map[int]int, 2)
-			}
-			depths[pc] = len(f.scope.vars)
-		}
 		fl := f.stmt(b.Stmts[pc])
 		if fl == flowGoto {
 			// A goto may target a label in this block or in an enclosing one;
 			// enclosing blocks handle it when this block propagates up.
 			if idx, ok := labelIndex(b, f.gotoLbl); ok {
-				// Jumping backwards leaves the locals declared after the label,
-				// so drop them; the label re-declares whatever it needs.
-				if d, seen := depths[idx]; seen && idx <= pc {
-					f.scope.vars = f.scope.vars[:d]
+				if idx < pc {
+					// The label itself may have been skipped by a forward goto.
+					n := 0
+					for _, st := range b.Stmts[idx+1 : pc] {
+						switch x := st.(type) {
+						case *ast.LocalStmt:
+							n += len(x.Names)
+						case *ast.LocalFuncStmt:
+							n++
+						}
+					}
+					f.scope = f.scope.rewind(n, f.prog.closure[b])
 				}
 				pc = idx
 				continue
@@ -422,8 +461,8 @@ func labelIndex(b *ast.Block, name string) (int, bool) {
 func (f *frame) stmt(s ast.Stmt) flow {
 	switch x := s.(type) {
 	case *ast.LocalStmt:
-		// The single-name case dominates real code and needs no slice.
-		if len(x.Names) == 1 {
+		// Extra initializers still need evaluation for their side effects.
+		if len(x.Names) == 1 && len(x.Vals) <= 1 {
 			v := lg.Nil
 			if len(x.Vals) == 1 {
 				v = f.eval(x.Vals[0])
@@ -518,22 +557,21 @@ func (f *frame) inScope(b *ast.Block) flow {
 	return fl
 }
 
+func (f *frame) forNumber(e ast.Expr, part string) float64 {
+	v := f.eval(e)
+	n, ok := lg.ToNumber(v)
+	if !ok {
+		lg.Errorf("bad 'for' %s (number expected, got %s)", part, v.Type())
+	}
+	return n
+}
+
 func (f *frame) numFor(x *ast.NumForStmt) flow {
-	initV, ok := lg.ToNumber(f.eval(x.Init))
-	if !ok {
-		lg.Errorf("bad 'for' initial value (number expected, got %s)", typeOf(f.eval(x.Init)))
-	}
-	limitV, ok := lg.ToNumber(f.eval(x.Limit))
-	if !ok {
-		lg.Errorf("bad 'for' limit (number expected, got %s)", typeOf(f.eval(x.Limit)))
-	}
+	initV := f.forNumber(x.Init, "initial value")
+	limitV := f.forNumber(x.Limit, "limit")
 	step := 1.0
 	if x.Step != nil {
-		s, ok := lg.ToNumber(f.eval(x.Step))
-		if !ok {
-			lg.Errorf("bad 'for' step (number expected, got %s)", typeOf(f.eval(x.Step)))
-		}
-		step = s
+		step = f.forNumber(x.Step, "step")
 	}
 	if step == 0 {
 		lg.ErrorString("'for' step is zero")
@@ -882,20 +920,20 @@ func (f *frame) binExpr(x *ast.BinExpr) lg.Value {
 
 // funcValue builds a closure over the current scope.
 func (f *frame) funcValue(name string, params []string, vararg bool, body *ast.Block) lg.Value {
-	parent := f.scope
+	parent := f.scope.capture()
 	prog := f.prog
 	defEnv := f.env
 	fn := lg.NewClosure(func(env *lg.Env, args []lg.Value) []lg.Value {
 		if env == nil {
 			env = defEnv
 		}
-		n := prog.depth.Add(1)
-		defer prog.depth.Add(-1)
+		n, leaveDepth := env.EnterDepth()
+		defer leaveDepth()
 		if n > maxDepth {
 			lg.Errorf("stack overflow (interpreted call depth exceeds %d)", maxDepth)
 		}
-		env.PushFrame(prog.src, name)
-		defer env.PopFrame()
+		pop := env.PushFrameBound(prog.src, name)
+		defer pop()
 		nf := frame{prog: prog, env: env, args: args}
 		nf.scope = newScope(parent, len(params)+prog.locals[body])
 		for i, p := range params {
@@ -904,10 +942,7 @@ func (f *frame) funcValue(name string, params []string, vararg bool, body *ast.B
 		if vararg {
 			nf.args = lg.Tail(args, len(params))
 		}
-		if fl := nf.block(body); fl == flowReturn {
-			return nf.rets
-		}
-		return nil
+		return nf.run(body)
 	}, closureName(name))
 	return fn
 }
@@ -931,5 +966,3 @@ func (f *frame) discard(e ast.Expr) {
 		f.eval(e)
 	}
 }
-
-func typeOf(v lg.Value) string { return v.Type() }

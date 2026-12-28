@@ -32,12 +32,34 @@ func (e *Env) frameStack() *[]traceFrame {
 	return &e.frames
 }
 
-func (e *Env) pushFrame(f traceFrame) {
+func (e *Env) pushFrame(f traceFrame) func() {
 	e.framesMu.Lock()
-	defer e.framesMu.Unlock()
 	st := e.frameStack()
 	*st = append(*st, f)
 	e.callLine = 0
+	e.framesMu.Unlock()
+
+	// Bind the pop to the stack selected by this push. A coroutine can yield
+	// and later be closed after framesPtr has been restored to another chain.
+	return func() { e.popFrameFrom(st) }
+}
+
+func (e *Env) pushNamedFrame(srcName, fnName string) func() {
+	e.framesMu.Lock()
+	st := e.frameStack()
+	f := traceFrame{name: fnName, src: srcName, line: e.callLine}
+	*st = append(*st, f)
+	e.callLine = 0
+	e.framesMu.Unlock()
+	return func() { e.popFrameFrom(st) }
+}
+
+func (e *Env) popFrameFrom(st *[]traceFrame) {
+	e.framesMu.Lock()
+	defer e.framesMu.Unlock()
+	if n := len(*st); n > 0 {
+		*st = (*st)[:n-1]
+	}
 }
 
 func (e *Env) popFrame() {
@@ -64,13 +86,25 @@ func (e *Env) framesSnapshot() []traceFrame {
 // call-site line left by SetCallLine is attached. Interpreter plumbing;
 // hosts normally never call this.
 func (e *Env) PushFrame(srcName, fnName string) {
-	e.pushFrame(traceFrame{name: fnName, src: srcName, line: e.callLine})
+	e.pushNamedFrame(srcName, fnName)
+}
+
+// PushFrameBound is PushFrame with a cleanup bound to the stack selected by
+// this push. It is used by the interpreter across coroutine suspension.
+func (e *Env) PushFrameBound(srcName, fnName string) func() {
+	return e.pushNamedFrame(srcName, fnName)
 }
 
 // PushChunk records a running chunk (a program's main chunk or a chunk
 // produced by load), named like Lua chunknames ("@file.lua", "=(string)").
 func (e *Env) PushChunk(srcName string) {
 	e.pushFrame(traceFrame{name: srcName, src: srcName, chunk: true})
+}
+
+// PushChunkBound is PushChunk with a cleanup bound to the stack selected by
+// this push.
+func (e *Env) PushChunkBound(srcName string) func() {
+	return e.pushFrame(traceFrame{name: srcName, src: srcName, chunk: true})
 }
 
 // PopFrame removes the frame pushed last. The interpreter defers this around

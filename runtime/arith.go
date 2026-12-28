@@ -15,29 +15,30 @@ func toNum(v Value) (float64, bool) {
 }
 
 // metaBin looks up a binary metamethod on a, then on b, and calls it with
-// (a, b). Returns Nil when neither operand has the metamethod.
-func metaBin(env *Env, event string, a, b Value) Value {
+// (a, b). The bool reports whether a metamethod was found, even when it
+// returns nil.
+func metaBin(env *Env, event string, a, b Value) (Value, bool) {
 	if m := MetaOf(a); m != nil {
 		if h := m.Get(String(event)); h.kind == KindFunction {
-			return Call1(env, h, []Value{a, b})
+			return Call1(env, h, []Value{a, b}), true
 		}
 	}
 	if m := MetaOf(b); m != nil {
 		if h := m.Get(String(event)); h.kind == KindFunction {
-			return Call1(env, h, []Value{a, b})
+			return Call1(env, h, []Value{a, b}), true
 		}
 	}
-	return Nil
+	return Nil, false
 }
 
 // metaUn looks up a unary metamethod on v.
-func metaUn(env *Env, event string, v Value) Value {
+func metaUn(env *Env, event string, v Value) (Value, bool) {
 	if m := MetaOf(v); m != nil {
 		if h := m.Get(String(event)); h.kind == KindFunction {
-			return Call1(env, h, []Value{v})
+			return Call1(env, h, []Value{v}), true
 		}
 	}
-	return Nil
+	return Nil, false
 }
 
 //go:noinline
@@ -47,7 +48,7 @@ func arithOp(env *Env, event string, a, b Value, f func(x, y float64) Value) Val
 	if ok1 && ok2 {
 		return f(x, y)
 	}
-	if r := metaBin(env, event, a, b); !r.IsNil() {
+	if r, ok := metaBin(env, event, a, b); ok {
 		return r
 	}
 	bad := a
@@ -179,7 +180,7 @@ func Unm(env *Env, v Value) Value {
 	if x, ok := toNum(v); ok {
 		return Number(-x)
 	}
-	if r := metaUn(env, "__unm", v); !r.IsNil() {
+	if r, ok := metaUn(env, "__unm", v); ok {
 		return r
 	}
 	Errorf("attempt to perform arithmetic on a %s value (unary '-')", v.Type())
@@ -209,7 +210,7 @@ func bitOp(env *Env, event string, a, b Value, f func(x, y int64) Value) Value {
 	if ok1 && ok2 {
 		return f(x, y)
 	}
-	if r := metaBin(env, event, a, b); !r.IsNil() {
+	if r, ok := metaBin(env, event, a, b); ok {
 		return r
 	}
 	Errorf("number has no integer representation")
@@ -272,7 +273,7 @@ func BitNot(env *Env, v Value) Value {
 	if x, ok := toInt64(v); ok {
 		return Number(float64(^x))
 	}
-	if r := metaUn(env, "__bnot", v); !r.IsNil() {
+	if r, ok := metaUn(env, "__bnot", v); ok {
 		return r
 	}
 	Errorf("number has no integer representation")

@@ -62,26 +62,47 @@ func baseRequire(env *Env, args []Value) []Value {
 	if loaded == nil {
 		ErrorString("package library is not initialized")
 	}
-	if cached := loaded.Get(String(name)); !cached.IsNil() {
+	key := String(name)
+	env.pkgMu.Lock()
+	if cached := loaded.Get(key); !cached.IsNil() {
+		env.pkgMu.Unlock()
 		return []Value{cached}
 	}
+	// Recursive require still returns true, but only completed loads publish
+	// that default to package.loaded. Include custom searchers in the guard.
+	if env.loading[name] {
+		env.pkgMu.Unlock()
+		return []Value{True}
+	}
+	if env.loading == nil {
+		env.loading = make(map[string]bool)
+	}
+	env.loading[name] = true
+	env.pkgMu.Unlock()
+	committed := false
+	defer func() {
+		env.pkgMu.Lock()
+		delete(env.loading, name)
+		// coroutine.close uses Goexit: defers run, but Protect never returns.
+		if !committed {
+			loaded.Set(key, Nil)
+		}
+		env.pkgMu.Unlock()
+	}()
 
 	fn := runSearchers(env, pkg, name)
-
-	// Mark the module while it is executing. This prevents an accidental
-	// recursive require from repeatedly reading the same file. A failed load
-	// removes the marker so a later require can retry it.
-	loaded.Set(String(name), True)
 	var rets []Value
-	if err := Protect(func() { rets = fn(env, []Value{String(name)}) }); err != nil {
-		loaded.Set(String(name), Nil)
+	if err := Protect(func() { rets = fn(env, []Value{key}) }); err != nil {
 		Error(err.Value)
 	}
 	result := True
 	if len(rets) > 0 && !rets[0].IsNil() {
 		result = rets[0]
 	}
-	loaded.Set(String(name), result)
+	env.pkgMu.Lock()
+	loaded.Set(key, result)
+	committed = true
+	env.pkgMu.Unlock()
 	return []Value{result}
 }
 
@@ -158,6 +179,9 @@ type notFoundError struct {
 }
 
 func (e *notFoundError) Error() string {
+	if len(e.tried) == 0 {
+		return "\tmodule name is not a local file path"
+	}
 	var b strings.Builder
 	for i, candidate := range e.tried {
 		if i > 0 {
@@ -195,6 +219,12 @@ func findPackage(env *Env, name string) (Fn, string, error) {
 		return nil, "", fmt.Errorf("package.path must be a string, got %s", pathValue.Type())
 	}
 	modulePath := filepath.FromSlash(strings.ReplaceAll(name, ".", "/"))
+	// Templates are trusted (and may be absolute), but the substitution
+	// must be local even after dot expansion. Leave non-file names to
+	// preload and custom searchers; this is not a symlink sandbox.
+	if !filepath.IsLocal(modulePath) || strings.ContainsRune(modulePath, 0) {
+		return nil, "", &notFoundError{}
+	}
 	var tried []string
 	for _, pattern := range strings.Split(path, ";") {
 		if pattern == "" {
@@ -211,6 +241,9 @@ func findPackage(env *Env, name string) (Fn, string, error) {
 		fn, err := env.loader(string(data), chunk)
 		if err != nil {
 			return nil, "", fmt.Errorf("error loading module %q from file %q: %v", name, candidate, err)
+		}
+		if fn == nil {
+			return nil, "", fmt.Errorf("error loading module %q from file %q: loader returned nil function", name, candidate)
 		}
 		return fn, chunk, nil
 	}

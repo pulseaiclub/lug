@@ -355,6 +355,63 @@ build = { type = "builtin",
 	}
 }
 
+func TestSymlinkedDestinationRejected(t *testing.T) {
+	archive := buildTarGz(t, "evil-1.0", map[string][]byte{
+		"rockspec": []byte(`package = "evil"
+version = "1.0-1"
+dependencies = { "lug >= 0.1" }
+build = { type = "builtin", modules = { evil = "src/evil/init.lua" } }
+`),
+		"src/evil/init.lua": []byte("return 'evil'\n"),
+	})
+	path := filepath.Join(t.TempDir(), "evil.tar.gz")
+	if err := os.WriteFile(path, archive, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "evil")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	m := NewManager(root)
+	_, err := m.Add(context.Background(), AddOptions{URL: path})
+	if err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("symlinked destination error = %v", err)
+	}
+	entries, _ := os.ReadDir(outside)
+	if len(entries) != 0 {
+		t.Fatalf("install escaped through symlink: %v", entries)
+	}
+}
+
+func TestPathPatternsRejectSymlinkedPackage(t *testing.T) {
+	archive := buildTarGz(t, "safe-1.0", map[string][]byte{
+		"rockspec": []byte(`package = "safe"
+version = "1.0-1"
+dependencies = { "lug >= 0.1" }
+build = { type = "builtin", modules = { safe = "src/safe/init.lua" } }
+`),
+		"src/safe/init.lua": []byte("return 'safe'\n"),
+	})
+	path := filepath.Join(t.TempDir(), "safe.tar.gz")
+	if err := os.WriteFile(path, archive, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, root := newTestManager(t)
+	mustAdd(t, m, AddOptions{URL: path})
+	pkgDir := filepath.Join(root, "safe", "1.0-1")
+	if err := os.RemoveAll(pkgDir); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, pkgDir); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := m.PathPatterns(); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("symlinked package path error = %v", err)
+	}
+}
+
 func TestNativeTableModulesRejected(t *testing.T) {
 	repo := pluginRepo(t, "cjsonish", "1.0-1", []string{"lug >= 0.1"}, nil)
 	amendRockspec(t, repo, `package = "cjsonish"

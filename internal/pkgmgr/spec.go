@@ -2,6 +2,7 @@ package pkgmgr
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -515,12 +516,21 @@ func ParseRockspec(src []byte, name string) (*Rockspec, error) {
 	spec := &Rockspec{}
 	spec.Name = strings.ToLower(tableString(table, "package"))
 	spec.Version = tableString(table, "version")
+	if !validPackageName(spec.Name) {
+		return nil, fmt.Errorf("%s: invalid package name %q", name, spec.Name)
+	}
+	if !validPackageVersion(spec.Version) {
+		return nil, fmt.Errorf("%s: invalid package version %q", name, spec.Version)
+	}
 
 	if srcTable, ok := table.get("source").(*luaTable); ok {
 		spec.Source.URL = tableString(srcTable, "url")
 		spec.Source.Dir = tableString(srcTable, "dir")
 		spec.Source.Tag = tableString(srcTable, "tag")
 		spec.Source.Branch = tableString(srcTable, "branch")
+		if spec.Source.Dir != "" && !validRelativePath(spec.Source.Dir) {
+			return nil, fmt.Errorf("%s: source.dir %q is outside the package", name, spec.Source.Dir)
+		}
 	}
 
 	deps, sourceDeps, err := tableDeps(table, "dependencies")
@@ -642,6 +652,34 @@ func keyString(k any) string {
 	default:
 		return fmt.Sprint(k)
 	}
+}
+
+func validPackageName(name string) bool {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\\`) {
+		return false
+	}
+	for i, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.') || (i == 0 && (r >= '0' && r <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+func validPackageVersion(version string) bool {
+	if version == "" || strings.TrimSpace(version) != version {
+		return false
+	}
+	_, ok := ParseVersion(version)
+	return ok
+}
+
+func validRelativePath(path string) bool {
+	if path == "" || strings.ContainsAny(path, "\\\x00") || filepath.IsAbs(filepath.FromSlash(path)) {
+		return false
+	}
+	clean := filepath.Clean(filepath.FromSlash(path))
+	return clean != "." && clean != ".." && !strings.HasPrefix(clean, ".."+string(filepath.Separator))
 }
 
 func isNativePath(path string) bool {

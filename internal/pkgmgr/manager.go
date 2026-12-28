@@ -9,8 +9,26 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
+
+// rootLocks serializes package-manager transactions that target the same
+// install tree within this process. The lock spans lockfile read, resolution,
+// installation and lockfile replacement so concurrent managers cannot drop
+// each other's entries.
+var rootLocks sync.Map // abs root -> *sync.Mutex
+
+func lockRoot(root string) func() {
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		abs = root
+	}
+	v, _ := rootLocks.LoadOrStore(abs, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
 
 // luaVersionDefault is the Lua dialect lug implements; dependency requests
 // against "lua" are checked against it.
@@ -79,6 +97,8 @@ type rootSource struct {
 // tree, and records it all in the lockfile. It returns the packages the call
 // put into (or found in) the tree, install order.
 func (m *Manager) Add(ctx context.Context, opts AddOptions) ([]LockedPackage, error) {
+	unlock := lockRoot(m.Root)
+	defer unlock()
 	var roots []rootSource
 	if opts.URL != "" {
 		root := rootSource{ref: opts.Tag, refIsBranch: false}
@@ -134,6 +154,9 @@ func (m *Manager) Add(ctx context.Context, opts AddOptions) ([]LockedPackage, er
 	for _, name := range order {
 		node := graph[name]
 		if node.reused {
+			if _, err := validatePackagePath(m.Root, node.name, node.version.Raw); err != nil {
+				return nil, err
+			}
 			entry := lock.Dependencies[name]
 			entry.Entrypoint = entry.Entrypoint || rootNames[name]
 			added = append(added, *entry)
@@ -178,6 +201,8 @@ func graphBySource(graph map[string]*resolved, root rootSource) *resolved {
 // Remove uninstalls a package: it must be an entrypoint (added explicitly).
 // Packages only it needed are pruned too.
 func (m *Manager) Remove(ctx context.Context, name string) ([]string, error) {
+	unlock := lockRoot(m.Root)
+	defer unlock()
 	lock, err := loadLockfile(m.lockfilePath())
 	if err != nil {
 		return nil, err
@@ -193,7 +218,11 @@ func (m *Manager) Remove(ctx context.Context, name string) ([]string, error) {
 			}
 		}
 	}
-	if err := os.RemoveAll(packageDir(m.Root, entry.Name, entry.Version)); err != nil {
+	path, err := validatePackagePath(m.Root, entry.Name, entry.Version)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.RemoveAll(path); err != nil {
 		return nil, err
 	}
 	// Drop the package's parent directory when it held only this version.
@@ -217,6 +246,8 @@ func (m *Manager) Remove(ctx context.Context, name string) ([]string, error) {
 
 // LockedPackageList returns every installed package in name order.
 func (m *Manager) List() ([]LockedPackage, error) {
+	unlock := lockRoot(m.Root)
+	defer unlock()
 	lock, err := loadLockfile(m.lockfilePath())
 	if err != nil {
 		return nil, err
@@ -232,9 +263,11 @@ func (m *Manager) List() ([]LockedPackage, error) {
 // PathPatterns returns the package.path additions covering every installed
 // package's modules.
 func (m *Manager) PathPatterns() ([]string, error) {
+	unlock := lockRoot(m.Root)
+	defer unlock()
 	lock, err := loadLockfile(m.lockfilePath())
 	if err != nil {
 		return nil, err
 	}
-	return pathPatterns(m.Root, lock), nil
+	return pathPatterns(m.Root, lock)
 }

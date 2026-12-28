@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -301,6 +302,18 @@ func TestCoroutineAcrossEnvs(t *testing.T) {
 	checkVals(t, "e2 resume #2", Call(e2, r2, []Value{co2}), True, String("done"))
 }
 
+func TestCoroutineCrossEnvResumeRejected(t *testing.T) {
+	e1, e2 := newTestEnv(t), newTestEnv(t)
+	create, resume := coroLib(t, e1, "create"), coroLib(t, e2, "resume")
+	co := Call1(e1, create, []Value{NewClosure(func(env *Env, args []Value) []Value {
+		return []Value{String("done")}
+	}, "body")})
+
+	checkVals(t, "cross-env resume", Call(e2, resume, []Value{co}), False,
+		String("cannot resume coroutine from a different environment"))
+	checkVals(t, "same-env resume", Call(e1, coroLib(t, e1, "resume"), []Value{co}), True, String("done"))
+}
+
 func TestCoroutineCallableTable(t *testing.T) {
 	e := newTestEnv(t)
 	create, resume, yield := coroLib(t, e, "create"), coroLib(t, e, "resume"), coroLib(t, e, "yield")
@@ -377,6 +390,20 @@ func TestCoroutineClose(t *testing.T) {
 	co3 := Call1(e, create, []Value{NewClosure(func(env *Env, args []Value) []Value { return nil }, "body")})
 	checkVals(t, "close never-started", Call(e, closeFn, []Value{co3}), True, Nil)
 	checkVals(t, "status never-started after close", Call(e, status, []Value{co3}), String("dead"))
+}
+
+func TestCoroutineHostGoexit(t *testing.T) {
+	e := newTestEnv(t)
+	create, resume := coroLib(t, e, "create"), coroLib(t, e, "resume")
+	co := Call1(e, create, []Value{NewClosure(func(env *Env, args []Value) []Value {
+		goruntime.Goexit()
+		return nil
+	}, "goexit")})
+
+	checkVals(t, "host Goexit", Call(e, resume, []Value{co}), False,
+		String("coroutine body exited"))
+	checkVals(t, "host Goexit after dead", Call(e, resume, []Value{co}), False,
+		String("cannot resume dead coroutine"))
 }
 
 // current returns the running coroutine, for tests that act from inside one.

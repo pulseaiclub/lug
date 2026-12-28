@@ -117,6 +117,9 @@ func strByte(env *Env, args []Value) []Value {
 	if jj > l {
 		jj = l
 	}
+	if ii > jj || ii > l || l == 0 {
+		return []Value{Nil}
+	}
 	out := make([]Value, 0, 4)
 	for k := ii; k <= jj; k++ {
 		out = append(out, Number(float64(s[k-1])))
