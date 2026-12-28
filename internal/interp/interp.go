@@ -279,6 +279,9 @@ func (p *Program) Source() string { return p.src }
 // fresh top-level scope.
 func (p *Program) Chunk() lg.Fn {
 	return func(env *lg.Env, args []lg.Value) []lg.Value {
+		if env != nil {
+			env.CheckOpen()
+		}
 		n, leaveDepth := env.EnterDepth()
 		defer leaveDepth()
 		if n > maxDepth {

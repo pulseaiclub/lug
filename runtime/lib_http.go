@@ -176,7 +176,8 @@ func formatSeconds(f float64) string { return strconv.FormatFloat(f, 'g', -1, 64
 // responses, not errors; only transport failures and cancellation raise.
 func httpRequest(env *Env, args []Value) []Value {
 	o := parseHTTPOptions("http.request", args)
-	base := env.Context()
+	base, release := env.operationContext()
+	defer release()
 	ctx, cancel := context.WithTimeout(base, o.timeout)
 	defer cancel()
 	req, err := newHTTPRequest(ctx, o)
@@ -211,7 +212,7 @@ func httpOpen(env *Env, args []Value) []Value {
 // openHTTPStream sends the request and hands back the unread response. The
 // returned body owns the request's context: releasing the body cancels it.
 func openHTTPStream(name string, env *Env, o httpOptions) (*http.Response, *httpBody) {
-	base := env.Context()
+	base, release := env.operationContext()
 	ctx, cancel := context.WithCancel(base)
 	timer := time.AfterFunc(o.timeout, cancel)
 	req, err := newHTTPRequest(ctx, o)
@@ -231,9 +232,10 @@ func openHTTPStream(name string, env *Env, o httpOptions) (*http.Response, *http
 	}
 	if err != nil {
 		cancel()
+		release()
 		Errorf("%s: %v", name, err)
 	}
-	return resp, &httpBody{body: resp.Body, cancel: cancel}
+	return resp, &httpBody{body: resp.Body, cancel: func() { cancel(); release() }}
 }
 
 // httpSSE streams a Server-Sent Events response, calling on_event for every

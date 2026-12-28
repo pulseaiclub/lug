@@ -28,7 +28,8 @@ import (
 // Value is a Lua value.
 type Value = runtime.Value
 
-// Env is a Lua environment (globals + standard library).
+// Env is a Lua environment (globals + standard library). Call Close when the
+// host is done with the environment.
 type Env = runtime.Env
 
 // Library installs one library into an environment.
@@ -76,7 +77,8 @@ func ValueOf(v any) Value { return runtime.Pack(v) }
 // NewTable creates an empty table.
 func NewTable() *Table { return runtime.NewTable() }
 
-// New creates an environment with the full standard library installed.
+// New creates an environment with the full standard library installed. Call
+// env.Close when the host is done with it.
 func New() *Env { return runtime.New() }
 
 // NewCore creates an environment without standard libraries or a loader.

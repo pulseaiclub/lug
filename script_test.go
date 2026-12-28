@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/pulseaiclub/lug"
 )
@@ -221,5 +222,55 @@ func TestScriptMutualRecursion(t *testing.T) {
 	}
 	if n, _ := lug.As[float64](rets[0]); n != 42 {
 		t.Fatalf("go_host(41) = %v, want 42", n)
+	}
+}
+
+func TestEnvClose(t *testing.T) {
+	env := lug.NewCore()
+	if env.Closed() {
+		t.Fatal("new environment is closed")
+	}
+	if _, err := lug.DoString(env, "return 1"); err != nil {
+		t.Fatalf("initial run: %v", err)
+	}
+	if err := env.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if !env.Closed() {
+		t.Fatal("environment is still open after Close")
+	}
+	select {
+	case <-env.Done():
+	default:
+		t.Fatal("Done is not closed after Close")
+	}
+	if err := env.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+	if _, err := lug.DoString(env, "return 1"); err == nil {
+		t.Fatal("closed environment accepted a new script")
+	}
+}
+
+func TestEnvCloseCancelsBlockingLibrary(t *testing.T) {
+	env := lug.NewWithLibraries(lug.BaseLibrary, lug.TimeLibrary)
+	started := make(chan struct{})
+	lug.Bind(env, "started", func() { close(started) })
+	result := make(chan error, 1)
+	go func() {
+		_, err := lug.DoString(env, `started(); time.sleep(60)`)
+		result <- err
+	}()
+	<-started
+	if err := env.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("closing environment did not cancel time.sleep")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("time.sleep did not stop after environment close")
 	}
 }

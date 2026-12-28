@@ -30,7 +30,8 @@ func installTime(e *Env) {
 				Errorf("bad argument #1 to 'sleep' (time out of range)")
 			}
 		}
-		ctx := env.Context()
+		ctx, cancel := env.operationContext()
+		defer cancel()
 		if ctx.Err() != nil {
 			ErrorString("time.sleep: cancelled")
 		}

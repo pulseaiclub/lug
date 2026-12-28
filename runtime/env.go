@@ -2,9 +2,14 @@ package runtime
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 )
+
+// cleanupFunc releases one resource owned by an environment.
+type cleanupFunc func() error
 
 // Library installs one library into an environment.
 type Library func(*Env)
@@ -33,6 +38,14 @@ type Env struct {
 	pkgMu    sync.Mutex
 	loading  map[string]bool // in-progress require calls, not visible in package.loaded
 	exitHook func(code int)
+
+	// lifecycleMu protects the closed flag and resources owned by this Env.
+	// Close is intended to be called when no Lua code is running.
+	lifecycleMu sync.Mutex
+	closed      bool
+	done        chan struct{}
+	nextID      uint64
+	cleanups    map[uint64]cleanupFunc
 
 	// The interpreter's call chain (see frames.go): the main chain lives in
 	// frames, and framesPtr points at the running chain's stack, which the
@@ -96,6 +109,118 @@ func (e *Env) SetContext(ctx context.Context) (prev context.Context) {
 	return prev
 }
 
+// Done returns a channel that is closed when the environment is closed.
+// Blocking libraries use it to stop work owned by the environment.
+func (e *Env) Done() <-chan struct{} { return e.done }
+
+// Closed reports whether Close has been called.
+func (e *Env) Closed() bool {
+	if e == nil {
+		return true
+	}
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	return e.closed
+}
+
+// operationContext combines the current host context with the environment
+// lifetime. The returned context is cancelled when either one is cancelled.
+func (e *Env) operationContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(e.Context())
+	e.lifecycleMu.Lock()
+	closed := e.closed
+	done := e.done
+	e.lifecycleMu.Unlock()
+	if closed {
+		cancel()
+		return ctx, cancel
+	}
+	go func() {
+		select {
+		case <-done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
+// CheckOpen raises a Lua error when the environment has been closed.
+func (e *Env) CheckOpen() {
+	if e == nil {
+		return
+	}
+	e.lifecycleMu.Lock()
+	closed := e.closed
+	e.lifecycleMu.Unlock()
+	if closed {
+		ErrorString("lug: environment is closed")
+	}
+}
+
+// track registers an environment-owned resource. The returned function removes
+// it from the registry after the resource is closed normally.
+func (e *Env) track(cleanup cleanupFunc) func() {
+	if e == nil || cleanup == nil {
+		return func() {}
+	}
+	e.lifecycleMu.Lock()
+	if e.closed {
+		e.lifecycleMu.Unlock()
+		_ = cleanup()
+		return func() {}
+	}
+	e.nextID++
+	id := e.nextID
+	if e.cleanups == nil {
+		e.cleanups = make(map[uint64]cleanupFunc)
+	}
+	e.cleanups[id] = cleanup
+	e.lifecycleMu.Unlock()
+	return func() {
+		e.lifecycleMu.Lock()
+		delete(e.cleanups, id)
+		e.lifecycleMu.Unlock()
+	}
+}
+
+// Close marks the environment closed and releases the environment lifetime
+// signal. It is idempotent. The host must call Close when no Lua code is
+// running in this Env; blocking libraries also observe the lifetime signal.
+func (e *Env) Close() error {
+	if e == nil {
+		return nil
+	}
+	e.lifecycleMu.Lock()
+	if e.closed {
+		e.lifecycleMu.Unlock()
+		return nil
+	}
+	e.closed = true
+	close(e.done)
+	cleanups := make([]cleanupFunc, 0, len(e.cleanups))
+	for _, cleanup := range e.cleanups {
+		cleanups = append(cleanups, cleanup)
+	}
+	e.cleanups = nil
+	e.lifecycleMu.Unlock()
+
+	var errs []error
+	for _, cleanup := range cleanups {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					errs = append(errs, fmt.Errorf("lug: environment cleanup panic: %v", r))
+				}
+			}()
+			if err := cleanup(); err != nil {
+				errs = append(errs, err)
+			}
+		}()
+	}
+	return errors.Join(errs...)
+}
+
 // ExitHook returns the hook os.exit should call instead of os.Exit, or nil
 // when os.exit should terminate the process (the standard behavior).
 func (e *Env) ExitHook() func(code int) { return e.exitHook }
@@ -124,7 +249,10 @@ func NewWithLoader(loader LoaderFunc) *Env {
 // NewWithOptions creates an environment from an explicit library list. The
 // options and library list are not retained after this function returns.
 func NewWithOptions(opts EnvOptions) *Env {
-	e := &Env{globals: NewTable(), loader: opts.Loader, exitHook: opts.ExitHook}
+	e := &Env{
+		globals: NewTable(), loader: opts.Loader, exitHook: opts.ExitHook,
+		done: make(chan struct{}), cleanups: make(map[uint64]cleanupFunc),
+	}
 	e.strlib = NewTable()
 	for _, f := range opts.Libraries {
 		if f != nil {
