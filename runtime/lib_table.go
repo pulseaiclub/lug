@@ -153,6 +153,10 @@ func installTable(e *Env) {
 		for i := range items {
 			items[i] = t.Get(Number(float64(i + 1)))
 		}
+		// A 3-way comparison from Lua's less-than predicate: the comparator
+		// (or the __lt handler) may run up to twice per pair, which Lua code
+		// with a side-effecting comparator can observe. Order, stability and
+		// errors are unaffected.
 		less := func(a, b Value) bool {
 			if comp.IsNil() {
 				return LT(env, a, b)
