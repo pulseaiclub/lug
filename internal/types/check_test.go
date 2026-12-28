@@ -63,9 +63,16 @@ func TestChecksClean(t *testing.T) {
 		`local M: {f: (number) -> number} = {f = function(x) return x end}; print(M.f(2))`,
 		// generic instantiation
 		`local function id<T>(x: T): T return x end; local s: string = id("hi"); local n: number = id(37)`,
-		// recursive aliases resolve lazily
+		// recursive aliases resolve lazily; an empty constructor seeds a
+		// structure that grows later
 		`type Tree = { value: number, children: {Tree} }
 local t: Tree = { value = 1, children = { { value = 2, children = {} } } }`,
+		`type Tree = { value: number, children: {Tree} }
+local t: Tree = { value = 1, children = { { value = 2, children = {} }, {} } }`,
+		// mutually recursive aliases
+		`type A = {b: B}
+type B = {a: A}
+local x: A = {b = {a = {b = {}}}}`,
 		// self-referential function value
 		`local function fib(n: number): number if n < 2 then return n end return fib(n - 1) + fib(n - 2) end`,
 		// typeof
@@ -148,6 +155,7 @@ print(f() .. "s")`, "attempt to call a value of type 'nil'"},
 		{`type T = number
 local x: T = "s"`, "not assignable"},
 		{`local x: DoesNotExist = 1`, "unknown type 'DoesNotExist'"},
+		{`type A<T> = {x: A<{T}>}`, "expands without bound"},
 		{`type T = number
 type T = string`, "already defined"},
 		{`type P<T> = {x: T}

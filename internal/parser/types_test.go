@@ -249,6 +249,8 @@ func TestTypeSyntaxErrors(t *testing.T) {
 		{"local g: (number) = nil\n", ""}, // (T) alone is a grouped type
 		{"type T<a = number, b> = number\n", "default"},
 		{"local x: number | = 1\n", "type expected"},
+		// anonymous functions declare no generics
+		{"local f = function<T>() end\n", "'(' expected"},
 	}
 	for _, c := range cases {
 		_, err := Parse([]byte(c.src), "test.lua")

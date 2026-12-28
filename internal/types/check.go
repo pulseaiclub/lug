@@ -109,6 +109,11 @@ type Checker struct {
 	tscope  *TypeScope
 	refs    map[string]*Type // interned alias references
 	fn      *fnCtx
+	// single-walk caches: a constructor's field types and a function
+	// literal's signature are computed once, so a bidirectional check
+	// against an expectation never re-walks (and double-reports) them
+	fieldTypes map[ast.Expr]*Type
+	funcSigs   map[*ast.FuncExpr]*Type
 }
 
 // Check type-checks a parsed file and returns its errors, in source order.
@@ -122,9 +127,7 @@ func Check(file *ast.File, name string) []Error {
 		scope:   newScope(nil),
 		tscope:  newTypeScope(nil),
 	}
-	for _, s := range file.Stmts {
-		c.stmt(s)
-	}
+	c.stmts(file.Stmts)
 	return c.errs
 }
 
@@ -285,6 +288,14 @@ func (c *Checker) refFor(a *Alias, x *ast.TypeRef) *Type {
 		c.errorf(x.Line, "too many type arguments for '%s': expected at most %d, got %d", a.Name, len(a.Params), len(args))
 		args = args[:len(a.Params)]
 	}
+	// an argument that mentions the alias itself makes it grow at every
+	// level; no value can ever satisfy that
+	for _, arg := range args {
+		if mentionsAlias(arg, a, 0) {
+			c.errorf(x.Line, "type '%s' expands without bound: its argument references itself", a.Name)
+			return Any
+		}
+	}
 	for i, arg := range args {
 		if argIsPack(arg) != a.IsPack[i] {
 			if a.IsPack[i] {
@@ -309,6 +320,69 @@ func (c *Checker) refFor(a *Alias, x *ast.TypeRef) *Type {
 func argIsPack(t *Type) bool {
 	k := t.Deref().Kind
 	return k == KVariadic || k == KPackLit
+}
+
+// mentionsAlias reports whether t references alias a, up to a small depth:
+// enough to catch self-referential arguments, shallow enough to stay cheap.
+func mentionsAlias(t *Type, a *Alias, depth int) bool {
+	if t == nil || depth > 16 {
+		return false
+	}
+	switch t.Kind {
+	case KRef:
+		if t.Ref == nil || t.Ref.Alias == nil {
+			return false
+		}
+		if t.Ref.Alias == a {
+			return true
+		}
+		return mentionsAlias(t.Ref.Alias.Body, a, depth+1)
+	case KVariadic:
+		return mentionsAlias(t.Elem, a, depth+1)
+	case KPackLit:
+		for _, e := range t.Elems {
+			if mentionsAlias(e, a, depth+1) {
+				return true
+			}
+		}
+	case KUnion, KInter:
+		for _, p := range t.Parts {
+			if mentionsAlias(p, a, depth+1) {
+				return true
+			}
+		}
+	case KTable:
+		for _, p := range t.Props {
+			if mentionsAlias(p.Type, a, depth+1) {
+				return true
+			}
+		}
+		if t.Indexer != nil &&
+			(mentionsAlias(t.Indexer.Key, a, depth+1) || mentionsAlias(t.Indexer.Val, a, depth+1)) {
+			return true
+		}
+	case KFunction:
+		if t.Fn == nil {
+			return false
+		}
+		for _, p := range t.Fn.Params {
+			if mentionsAlias(p.Type, a, depth+1) {
+				return true
+			}
+		}
+		if mentionsAlias(t.Fn.Vararg, a, depth+1) {
+			return true
+		}
+		for _, r := range t.Fn.Rets {
+			if mentionsAlias(r, a, depth+1) {
+				return true
+			}
+		}
+		if mentionsAlias(t.Fn.RetTail, a, depth+1) {
+			return true
+		}
+	}
+	return false
 }
 
 // internRef reuses one KRef node per (alias, argument shapes) pair, so
@@ -393,30 +467,38 @@ func (c *Checker) resolveFuncType(x *ast.TypeFunc) *Type {
 	return &Type{Kind: KFunction, Fn: fn}
 }
 
-// declareAlias registers `type Name = ...` in the current type scope before
-// resolving its body, so recursive references resolve lazily to the same
-// alias.
+// declareAlias registers a `type Name = ...` header: the name and its
+// parameters exist before any body resolves, so recursive and mutual
+// references resolve lazily to the same alias.
 func (c *Checker) declareAlias(s *ast.TypeAliasStmt) {
 	if _, exists := c.tscope.aliases[s.Name]; exists {
 		c.errorf(s.Line, "type '%s' is already defined", s.Name)
 		return
 	}
 	a := &Alias{Name: s.Name}
-	// Register the alias before resolving anything: the body may reference
-	// the alias itself (recursive types), and defaults may reference the
-	// parameters, which resolve inside the child scope below.
-	outer := c.tscope
-	outer.aliases[s.Name] = a
-	ts := newTypeScope(outer)
+	for _, p := range s.Params {
+		a.Params = append(a.Params, p.Name)
+		a.IsPack = append(a.IsPack, p.Pack)
+	}
+	c.tscope.aliases[s.Name] = a
+}
+
+// resolveAlias resolves an already-registered alias's defaults and body,
+// with the alias's own parameters in scope.
+func (c *Checker) resolveAlias(s *ast.TypeAliasStmt) {
+	a := c.tscope.lookup(s.Name)
+	if a == nil {
+		return // the header failed; the error is already reported
+	}
+	ts := newTypeScope(c.tscope)
 	for _, p := range s.Params {
 		if p.Pack {
 			ts.genPacks[p.Name] = true
 		} else {
 			ts.generic[p.Name] = true
 		}
-		a.Params = append(a.Params, p.Name)
-		a.IsPack = append(a.IsPack, p.Pack)
 	}
+	outer := c.tscope
 	c.tscope = ts
 	for _, p := range s.Params {
 		if p.Default == nil {
@@ -438,6 +520,95 @@ func (c *Checker) declareAlias(s *ast.TypeAliasStmt) {
 	}
 	a.Body = c.resolve(s.Rhs)
 	c.tscope = outer
+	// a body that re-invokes the alias with different arguments grows at
+	// every level (type A<T> = {x: A<{T}>}); no value can satisfy it
+	if a.Body != nil && !invokesIdentically(a) {
+		c.errorf(s.Line, "type '%s' expands without bound: it re-invokes itself with different arguments", a.Name)
+		a.Body = nil
+	}
+}
+
+// invokesIdentically reports whether every self-reference in the alias body
+// passes the parameters through unchanged, which closes the recursion.
+func invokesIdentically(a *Alias) bool {
+	return !bodyGrows(a.Body, a, 0)
+}
+
+func bodyGrows(t *Type, a *Alias, depth int) bool {
+	if t == nil || depth > 32 {
+		return false
+	}
+	switch t.Kind {
+	case KRef:
+		if t.Ref == nil || t.Ref.Alias != a {
+			return false
+		}
+		if len(t.Ref.Args) != len(a.Params) {
+			return true
+		}
+		for i, arg := range t.Ref.Args {
+			if !passesThrough(arg, a.Params[i]) {
+				return true
+			}
+		}
+		return false
+	case KVariadic:
+		return bodyGrows(t.Elem, a, depth+1)
+	case KPackLit:
+		for _, e := range t.Elems {
+			if bodyGrows(e, a, depth+1) {
+				return true
+			}
+		}
+	case KUnion, KInter:
+		for _, p := range t.Parts {
+			if bodyGrows(p, a, depth+1) {
+				return true
+			}
+		}
+	case KTable:
+		for _, p := range t.Props {
+			if bodyGrows(p.Type, a, depth+1) {
+				return true
+			}
+		}
+		if t.Indexer != nil &&
+			(bodyGrows(t.Indexer.Key, a, depth+1) || bodyGrows(t.Indexer.Val, a, depth+1)) {
+			return true
+		}
+	case KFunction:
+		if t.Fn == nil {
+			return false
+		}
+		for _, p := range t.Fn.Params {
+			if bodyGrows(p.Type, a, depth+1) {
+				return true
+			}
+		}
+		if bodyGrows(t.Fn.Vararg, a, depth+1) || bodyGrows(t.Fn.RetTail, a, depth+1) {
+			return true
+		}
+		for _, r := range t.Fn.Rets {
+			if bodyGrows(r, a, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// passesThrough reports whether arg is exactly the parameter name.
+func passesThrough(t *Type, name string) bool {
+	if t == nil {
+		return false
+	}
+	switch t.Kind {
+	case KGeneric:
+		return t.Generic == name
+	case KVariadic:
+		return t.Elem == nil && t.Generic == name
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------
@@ -451,7 +622,19 @@ func (c *Checker) block(b *ast.Block) {
 		c.scope = c.scope.parent
 		c.tscope = c.tscope.parent
 	}()
-	for _, s := range b.Stmts {
+	c.stmts(b.Stmts)
+}
+
+// stmts walks one block's statements. Type aliases are declared in two
+// phases: every name registers first, then the bodies resolve, so aliases
+// can reference each other regardless of order.
+func (c *Checker) stmts(list []ast.Stmt) {
+	for _, s := range list {
+		if alias, ok := s.(*ast.TypeAliasStmt); ok {
+			c.declareAlias(alias)
+		}
+	}
+	for _, s := range list {
 		c.stmt(s)
 	}
 }
@@ -459,7 +642,7 @@ func (c *Checker) block(b *ast.Block) {
 func (c *Checker) stmt(s ast.Stmt) {
 	switch x := s.(type) {
 	case *ast.TypeAliasStmt:
-		c.declareAlias(x)
+		c.resolveAlias(x)
 	case *ast.LocalStmt:
 		c.localStmt(x)
 	case *ast.LocalFuncStmt:
@@ -504,18 +687,57 @@ func (c *Checker) stmt(s ast.Stmt) {
 	}
 }
 
+// inferValueList types an expression list the way the run time evaluates
+// it: every expression yields one value, except the last, which may expand
+// to several (a call, or `...`).
+func (c *Checker) inferValueList(vals []ast.Expr) []*Type {
+	var out []*Type
+	for i, v := range vals {
+		if i == len(vals)-1 {
+			out = append(out, c.inferMulti(v)...)
+			break
+		}
+		out = append(out, c.infer(v))
+	}
+	return out
+}
+
+// inferMulti types an expression that may produce several values.
+func (c *Checker) inferMulti(e ast.Expr) []*Type {
+	switch x := e.(type) {
+	case *ast.CallExpr:
+		fn := c.infer(x.Fn)
+		return c.callOn(fn, x.Args, x.Line)
+	case *ast.MethodExpr:
+		obj := c.infer(x.Obj)
+		ft := c.indexType(obj, &ast.StringExpr{Line: x.Line, Val: x.Name}, x.Line)
+		args := make([]ast.Expr, 0, len(x.Args)+1)
+		args = append(args, x.Obj)
+		args = append(args, x.Args...)
+		return c.callOn(ft, args, x.Line)
+	case *ast.VarargExpr:
+		// the tail is unbounded: only its first value has a known type
+		if c.fn != nil && c.fn.vararg != nil {
+			if elem := variadicElem(c.fn.vararg); elem != nil {
+				return []*Type{elem}
+			}
+		}
+		return nil
+	}
+	return []*Type{c.infer(e)}
+}
+
 // localStmt checks `local a, b: T = ...`, declaring each binding.
 func (c *Checker) localStmt(x *ast.LocalStmt) {
-	var vals []*Type
-	for _, v := range x.Vals {
-		vals = append(vals, c.infer(v))
-	}
+	vals := c.inferValueList(x.Vals)
+	// inferValueList already inferred every expression; checkExprTyped
+	// below must not walk them again
 	for i, name := range x.Names {
 		var declared *Type
 		if i < len(x.Annos) && x.Annos[i] != nil {
 			declared = c.resolve(x.Annos[i])
 		}
-		assigned := i < len(x.Vals)
+		assigned := i < len(x.Vals) && i < len(vals) // a `...` tail may have no known value
 		if declared != nil && assigned {
 			c.checkExprTyped(x.Vals[i], vals[i], declared)
 		}
@@ -570,7 +792,7 @@ func (c *Checker) funcStat(x *ast.FuncStmt) {
 	if x.Method != "" {
 		target = &ast.IndexExpr{Line: x.Line, Obj: x.Target, Key: &ast.StringExpr{Line: x.Line, Val: x.Method}}
 	}
-	c.assignTo(target, final, x.Line)
+	c.assignTo(target, nil, final, x.Line)
 }
 
 func hasAnyAnno(annos []ast.Type) bool {
@@ -583,18 +805,19 @@ func hasAnyAnno(annos []ast.Type) bool {
 }
 
 func (c *Checker) assignStmt(x *ast.AssignStmt) {
-	var vals []*Type
-	for _, v := range x.Vals {
-		vals = append(vals, c.infer(v))
-	}
+	vals := c.inferValueList(x.Vals)
 	for i, t := range x.Targets {
 		var vt *Type
+		var val ast.Expr
 		if i < len(vals) {
 			vt = vals[i]
 		} else {
 			vt = Nil
 		}
-		c.assignTo(t, vt, x.Line)
+		if i < len(x.Vals) {
+			val = x.Vals[i]
+		}
+		c.assignTo(t, val, vt, x.Line)
 	}
 }
 
@@ -671,11 +894,12 @@ func (c *Checker) returnStmt(x *ast.ReturnStmt) {
 		return
 	}
 	c.fn.sawReturn = true
+	// a trailing call expands, exactly like at run time
+	vals := c.inferValueList(x.Vals)
 	if c.fn.rets == nil {
 		// inference: collect one type per position; the first return seen
 		// at a position seeds it (no phantom nil), later ones union in
-		for i, v := range x.Vals {
-			vt := c.infer(v)
+		for i, vt := range vals {
 			if i < len(c.fn.collected) {
 				c.fn.collected[i] = unionOf([]*Type{c.fn.collected[i], vt})
 			} else {
@@ -684,7 +908,7 @@ func (c *Checker) returnStmt(x *ast.ReturnStmt) {
 		}
 		return
 	}
-	for i, v := range x.Vals {
+	for i, vt := range vals {
 		var expect *Type
 		if i < len(c.fn.rets) {
 			expect = c.fn.rets[i]
@@ -692,16 +916,38 @@ func (c *Checker) returnStmt(x *ast.ReturnStmt) {
 			expect = variadicElem(c.fn.retTail)
 		}
 		if expect == nil {
-			c.infer(v) // extra values are truncated at run time
+			continue // extra values are truncated at run time
+		}
+		line := exprLineOf(x, i)
+		if te, ok := returnExpr(x, i).(*ast.TableExpr); ok {
+			// constructor values get the field-by-field check
+			c.checkExprTyped(te, vt, expect)
 			continue
 		}
-		c.checkExpr(v, expect)
+		c.requireAssignable(line, vt, expect, "return value")
 	}
-	for i := len(x.Vals); i < len(c.fn.rets); i++ {
+	for i := len(vals); i < len(c.fn.rets); i++ {
 		if !IsNilable(c.fn.rets[i]) {
 			c.errorf(x.Line, "missing return value %d: expected '%s', got nil", i+1, c.fn.rets[i].String())
 		}
 	}
+}
+
+// returnExpr gives the expression that produced return value i, or nil when
+// the value came from a trailing call's expansion.
+func returnExpr(x *ast.ReturnStmt, i int) ast.Expr {
+	if i < len(x.Vals) {
+		return x.Vals[i]
+	}
+	return nil
+}
+
+// exprLineOf positions a return-value error at the value's own expression.
+func exprLineOf(x *ast.ReturnStmt, i int) int {
+	if e := returnExpr(x, i); e != nil {
+		return exprLine(e)
+	}
+	return x.Line
 }
 
 // ---------------------------------------------------------------------------
@@ -859,8 +1105,16 @@ func (c *Checker) infer(e ast.Expr) *Type {
 		}
 		return rets[0]
 	case *ast.FuncExpr:
+		if sig, ok := c.funcSigs[x]; ok {
+			return sig
+		}
 		head := c.funcHead(nil, x.Params, x.ParamAnno, x.Vararg, x.VarargAnno, x.Rets, x.RetVararg, false)
-		return c.funcBodyOf(head, x.Body, x.Line)
+		sig := c.funcBodyOf(head, x.Body, x.Line)
+		if c.funcSigs == nil {
+			c.funcSigs = make(map[*ast.FuncExpr]*Type)
+		}
+		c.funcSigs[x] = sig
+		return sig
 	case *ast.TableExpr:
 		return c.tableType(x)
 	case *ast.UnExpr:
@@ -913,9 +1167,9 @@ func (c *Checker) checkExprTyped(e ast.Expr, vt *Type, expect *Type) {
 		c.checkTableLiteral(x, expect)
 		return
 	case *ast.FuncExpr:
-		head := c.funcHead(nil, x.Params, x.ParamAnno, x.Vararg, x.VarargAnno, x.Rets, x.RetVararg, false)
-		sig := c.funcBodyOf(head, x.Body, x.Line)
-		c.requireAssignable(line, sig, expect, "function")
+		// the body was walked once when the signature was inferred; the
+		// expectation only judges the result
+		c.requireAssignable(line, vt, expect, "function")
 		return
 	case *ast.CallExpr, *ast.MethodExpr:
 		c.requireAssignable(line, vt, expect, "return value")
@@ -1119,23 +1373,29 @@ func (c *Checker) callOn(ft *Type, args []ast.Expr, line int) []*Type {
 	return rets
 }
 
-// tableType infers a table constructor's type. Constructor tables stay
-// unsealed: reads and writes of unknown fields stay silent, as in Lua.
+// tableType infers a table constructor's type, caching each field's type so
+// a later expectation-driven check never re-infers (and double-reports).
+// Constructor tables stay unsealed: reads and writes of unknown fields stay
+// silent, as in Lua.
 func (c *Checker) tableType(x *ast.TableExpr) *Type {
 	out := &Type{Kind: KTable}
 	var items []*Type
 	for _, f := range x.Fields {
+		ft := c.infer(f.Val)
+		if c.fieldTypes == nil {
+			c.fieldTypes = make(map[ast.Expr]*Type)
+		}
+		c.fieldTypes[f.Val] = ft
 		if f.Key == nil {
-			items = append(items, c.infer(f.Val))
+			items = append(items, ft)
 			continue
 		}
 		s, ok := f.Key.(*ast.StringExpr)
 		if !ok {
 			c.infer(f.Key)
-			c.infer(f.Val)
 			continue
 		}
-		out.Props = append(out.Props, &Prop{Name: s.Val, Type: c.infer(f.Val)})
+		out.Props = append(out.Props, &Prop{Name: s.Val, Type: ft})
 	}
 	if len(items) > 0 {
 		out.Indexer = &Indexer{Key: Number, Val: unionOf(items)}
@@ -1143,24 +1403,42 @@ func (c *Checker) tableType(x *ast.TableExpr) *Type {
 	return out
 }
 
+// fieldOf returns a constructor field's already-inferred type.
+func (c *Checker) fieldOf(f ast.Field) *Type { return c.cached(f.Val) }
+
+// cached returns an expression's remembered type from the constructor walk,
+// inferring it only when it was never seen.
+func (c *Checker) cached(e ast.Expr) *Type {
+	if t, ok := c.fieldTypes[e]; ok {
+		return t
+	}
+	t := c.infer(e)
+	if c.fieldTypes == nil {
+		c.fieldTypes = make(map[ast.Expr]*Type)
+	}
+	c.fieldTypes[e] = t
+	return t
+}
+
 // checkTableLiteral checks a constructor against an expected table type.
+// A union expectation picks whichever part fits; a recursive expectation
+// (cyc) tolerates an empty constructor as the seed of a growing structure.
 func (c *Checker) checkTableLiteral(x *ast.TableExpr, expect *Type) {
-	expect = expect.Deref()
+	expect, cyc := expect.DerefRecursive()
 	if IsAny(expect) {
-		c.infer(x)
 		return
 	}
 	if expect.Kind == KUnion {
 		for _, p := range expect.Parts {
 			if c.tableLiteralFits(x, p) {
-				c.checkTableLiteralLoose(x, p)
+				c.checkTableLiteralLoose(x, p, cyc)
 				return
 			}
 		}
 		c.errorf(x.Line, "Type '%s' is not assignable to '%s' (table literal)", c.infer(x).String(), expect.String())
 		return
 	}
-	c.checkTableLiteralLoose(x, expect)
+	c.checkTableLiteralLoose(x, expect, cyc)
 }
 
 // tableLiteralFits reports whether the constructor could match t, so union
@@ -1197,8 +1475,10 @@ func (c *Checker) tableLiteralFits(x *ast.TableExpr, t *Type) bool {
 
 // checkTableLiteralLoose checks field by field: named fields against props
 // (or the indexer), array items against the indexer, and unknown fields
-// against the expectation's sealedness.
-func (c *Checker) checkTableLiteralLoose(x *ast.TableExpr, expect *Type) {
+// against the expectation's sealedness. cyc marks a recursive expectation,
+// where an empty constructor is the natural seed for a structure that
+// grows later.
+func (c *Checker) checkTableLiteralLoose(x *ast.TableExpr, expect *Type, cyc bool) {
 	expect = expect.Deref()
 	if expect.Kind != KTable {
 		c.requireAssignable(x.Line, c.infer(x), expect, "table literal")
@@ -1214,7 +1494,7 @@ func (c *Checker) checkTableLiteralLoose(x *ast.TableExpr, expect *Type) {
 		s, ok := f.Key.(*ast.StringExpr)
 		if !ok {
 			if expect.Indexer != nil {
-				c.checkExpr(f.Key, expect.Indexer.Key)
+				c.checkExprTyped(f.Key, c.infer(f.Key), expect.Indexer.Key)
 			} else {
 				c.infer(f.Key)
 			}
@@ -1229,7 +1509,7 @@ func (c *Checker) checkTableLiteralLoose(x *ast.TableExpr, expect *Type) {
 			}
 		}
 		if pt == nil && expect.Indexer != nil {
-			c.checkExpr(f.Key, expect.Indexer.Key)
+			c.checkExprTyped(f.Key, c.infer(f.Key), expect.Indexer.Key)
 			pt = expect.Indexer.Val
 		}
 		if pt == nil {
@@ -1239,24 +1519,28 @@ func (c *Checker) checkTableLiteralLoose(x *ast.TableExpr, expect *Type) {
 			c.infer(f.Val)
 			continue
 		}
-		c.checkExpr(f.Val, pt)
+		c.checkExprTyped(f.Val, c.fieldOf(f), pt)
 	}
 	if expect.Indexer != nil {
 		for _, item := range items {
-			c.checkExpr(item, expect.Indexer.Val)
+			c.checkExprTyped(item, c.cached(item), expect.Indexer.Val)
 		}
 	} else {
 		for _, item := range items {
-			c.infer(item)
+			c.cached(item)
 			if expect.Sealed {
 				c.errorf(exprLine(item), "Array items are not part of '%s'", expect.String())
 			}
 		}
 	}
-	// a sealed expectation needs every non-optional field present
-	for _, p := range expect.Props {
-		if !set[p.Name] && expect.Sealed && !IsNilable(p.Type) {
-			c.errorf(x.Line, "Field %q is missing from '%s'", p.Name, expect.String())
+	// a sealed expectation needs every non-optional field present. An empty
+	// constructor at a recursive position stays legal: `{}` is how Lua
+	// seeds trees that grow later, and an unsealed table may gain fields.
+	if len(set) > 0 || !cyc {
+		for _, p := range expect.Props {
+			if !set[p.Name] && expect.Sealed && !IsNilable(p.Type) {
+				c.errorf(x.Line, "Field %q is missing from '%s'", p.Name, expect.String())
+			}
 		}
 	}
 }
@@ -1649,8 +1933,9 @@ func (c *Checker) funcAssignable(sub, sup *Func) bool {
 // ---------------------------------------------------------------------------
 
 // assignTo stores a value into a target, checking annotated destinations and
-// re-typing unannotated ones.
-func (c *Checker) assignTo(target ast.Expr, vt *Type, line int) {
+// re-typing unannotated ones. val is the value's own expression, nil when
+// the value was synthesized (an expanded call result).
+func (c *Checker) assignTo(target ast.Expr, val ast.Expr, vt *Type, line int) {
 	switch x := target.(type) {
 	case *ast.NameExpr:
 		if b := c.scope.lookup(x.Name); b != nil {
@@ -1665,13 +1950,13 @@ func (c *Checker) assignTo(target ast.Expr, vt *Type, line int) {
 		if obj.Kind == KTable {
 			if s, ok := x.Key.(*ast.StringExpr); ok {
 				if pt := obj.prop(s.Val); pt != nil {
-					c.requireAssignable(line, vt, pt, fmt.Sprintf("assignment to field %q", s.Val))
+					c.checkValueInto(val, vt, pt, line, fmt.Sprintf("assignment to field %q", s.Val))
 					return
 				}
 			}
 			if obj.Indexer != nil {
 				c.checkExpr(x.Key, obj.Indexer.Key)
-				c.requireAssignable(line, vt, obj.Indexer.Val, "assignment to an indexed value")
+				c.checkValueInto(val, vt, obj.Indexer.Val, line, "assignment to an indexed value")
 				return
 			}
 			if obj.Sealed {
@@ -1690,6 +1975,16 @@ func (c *Checker) assignTo(target ast.Expr, vt *Type, line int) {
 	default:
 		c.infer(target)
 	}
+}
+
+// checkValueInto checks a value against a destination type. Constructor
+// values get the field-by-field check, everything else plain assignability.
+func (c *Checker) checkValueInto(val ast.Expr, vt, pt *Type, line int, what string) {
+	if te, ok := val.(*ast.TableExpr); ok {
+		c.checkExprTyped(te, vt, pt)
+		return
+	}
+	c.requireAssignable(line, vt, pt, what)
 }
 
 // assignBinding writes into a binding: annotated ones are checked and then

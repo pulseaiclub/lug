@@ -7,6 +7,8 @@
 // evaluates anything, and has no effect on interpretation.
 package types
 
+import "fmt"
+
 // maxSubstDepth bounds alias expansion. A recursive alias whose inner
 // reference stays identical closes on itself; one that grows its arguments
 // at every level (type A<T> = { x: A<{T}> }) would otherwise expand forever.
@@ -225,122 +227,168 @@ func IsNilable(t *Type) bool {
 // Deref resolves alias references down to a concrete shape. A reference that
 // closes on a recursive alias resolves one level and hands back the body;
 // the inner reference is left lazy, so dereferencing never loops.
-func (t *Type) Deref() *Type { return subst(t, nil, nil, nil, 0) }
+func (t *Type) Deref() *Type {
+	t, _ = subst(t, nil, nil, nil, 0, nil)
+	return t
+}
 
-// subst walks t applying the alias's type arguments. skip names generics
-// that must stay quantified (a nested function's own type parameters).
-func subst(t *Type, bind *Alias, args []*Type, skip map[string]bool, depth int) *Type {
+// DerefRecursive is Deref, also reporting whether a recursive alias closed
+// on itself during resolution: the type reached itself.
+func (t *Type) DerefRecursive() (*Type, bool) { return subst(t, nil, nil, nil, 0, nil) }
+
+// refKey identifies an alias invocation on the current resolution path, so
+// alternating cycles (type A = {b: B} type B = {a: A}) close like direct
+// ones do.
+func refKey(r *Ref) string {
+	key := r.Name
+	for _, arg := range r.Args {
+		key += fmt.Sprintf("|%p", arg)
+	}
+	return key
+}
+
+// subst walks t applying the alias's type arguments, reporting whether a
+// lazy recursive reference survived (the type is cyclic). skip names
+// generics that must stay quantified (a nested function's own parameters).
+func subst(t *Type, bind *Alias, args []*Type, skip map[string]bool, depth int, seen map[string]bool) (*Type, bool) {
+	if seen == nil {
+		seen = make(map[string]bool, 4)
+	}
 	if t == nil {
-		return Any
+		return Any, false
 	}
 	if depth > maxSubstDepth {
-		return Any
+		return Any, false
 	}
 	switch t.Kind {
 	case KGeneric:
 		if skip[t.Generic] {
-			return t
+			return t, false
 		}
 		if bind != nil {
 			for i, name := range bind.Params {
 				if name == t.Generic {
 					if arg := pickArg(bind, args, i); arg != nil {
-						return arg
+						return arg, false
 					}
-					return Any
+					return Any, false
 				}
 			}
 		}
-		return t
+		return t, false
 	case KVariadic:
 		if t.Generic != "" && !skip[t.Generic] && bind != nil {
 			for i, name := range bind.Params {
 				if bind.IsPack[i] && name == t.Generic {
 					if arg := pickArg(bind, args, i); arg != nil {
-						return arg
+						return arg, false
 					}
-					return Any
+					return Any, false
 				}
 			}
-			return t
+			return t, false
 		}
 		if t.Elem == nil {
-			return t // a generic pack reference
+			return t, false // a generic pack reference
 		}
-		return &Type{Kind: KVariadic, Elem: subst(t.Elem, bind, args, skip, depth+1)}
+		elem, lazy := subst(t.Elem, bind, args, skip, depth+1, seen)
+		return &Type{Kind: KVariadic, Elem: elem}, lazy
 	case KPackLit:
 		out := &Type{Kind: KPackLit, Elems: make([]*Type, len(t.Elems))}
+		lazy := false
 		for i, e := range t.Elems {
-			out.Elems[i] = subst(e, bind, args, skip, depth+1)
+			et, lazy2 := subst(e, bind, args, skip, depth+1, seen)
+			out.Elems[i] = et
+			lazy = lazy || lazy2
 		}
-		return out
+		return out, lazy
 	case KUnion, KInter:
 		out := &Type{Kind: t.Kind, Parts: make([]*Type, len(t.Parts))}
+		lazy := false
 		for i, p := range t.Parts {
-			out.Parts[i] = subst(p, bind, args, skip, depth+1)
+			pt, lazy2 := subst(p, bind, args, skip, depth+1, seen)
+			out.Parts[i] = pt
+			lazy = lazy || lazy2
 		}
-		return out
+		return out, lazy
 	case KTable:
 		out := &Type{Kind: KTable, Sealed: t.Sealed}
+		lazy := false
 		if t.Props != nil {
 			out.Props = make([]*Prop, len(t.Props))
 			for i, p := range t.Props {
-				out.Props[i] = &Prop{Name: p.Name, Type: subst(p.Type, bind, args, skip, depth+1)}
+				pt, lazy2 := subst(p.Type, bind, args, skip, depth+1, seen)
+				out.Props[i] = &Prop{Name: p.Name, Type: pt}
+				lazy = lazy || lazy2
 			}
 		}
 		if t.Indexer != nil {
-			out.Indexer = &Indexer{
-				Key: subst(t.Indexer.Key, bind, args, skip, depth+1),
-				Val: subst(t.Indexer.Val, bind, args, skip, depth+1),
-			}
+			key, lk := subst(t.Indexer.Key, bind, args, skip, depth+1, seen)
+			val, lv := subst(t.Indexer.Val, bind, args, skip, depth+1, seen)
+			out.Indexer = &Indexer{Key: key, Val: val}
+			lazy = lazy || lk || lv
 		}
-		return out
+		return out, lazy
 	case KFunction:
 		if t.Fn == nil {
-			return t
+			return t, false
 		}
 		fn := *t.Fn
 		if bind == nil {
-			return t // nothing to substitute
+			return t, false // nothing to substitute
 		}
 		// A nested function's own generics shadow the alias's parameters.
 		if len(fn.Generics)+len(fn.PackGenerics) > 0 {
 			skip = shadowed(skip, fn.Generics, fn.PackGenerics)
 		}
 		params := make([]Param, len(fn.Params))
+		lazy := false
 		for i, p := range fn.Params {
-			params[i] = Param{Name: p.Name, Type: subst(p.Type, bind, args, skip, depth+1)}
+			pt, l := subst(p.Type, bind, args, skip, depth+1, seen)
+			params[i] = Param{Name: p.Name, Type: pt}
+			lazy = lazy || l
 		}
 		rets := make([]*Type, len(fn.Rets))
 		for i, r := range fn.Rets {
-			rets[i] = subst(r, bind, args, skip, depth+1)
+			rt, l := subst(r, bind, args, skip, depth+1, seen)
+			rets[i] = rt
+			lazy = lazy || l
 		}
+		vt, vl := substP(fn.Vararg, bind, args, skip, depth+1, seen)
+		tt, tl := substP(fn.RetTail, bind, args, skip, depth+1, seen)
 		return &Type{Kind: KFunction, Fn: &Func{
 			Generics: fn.Generics, PackGenerics: fn.PackGenerics,
-			Params: params, Vararg: substP(fn.Vararg, bind, args, skip, depth+1),
-			Rets: rets, RetTail: substP(fn.RetTail, bind, args, skip, depth+1),
-			HasSelf: fn.HasSelf,
-		}}
+			Params: params, Vararg: vt,
+			Rets: rets, RetTail: tt, HasSelf: fn.HasSelf,
+		}}, lazy || vl || tl
 	case KRef:
 		if t.Ref == nil || t.Ref.Alias == nil || t.Ref.Alias.Body == nil {
-			return Any
+			return Any, false
 		}
 		// The same alias invoked with the same arguments closes the cycle:
 		// keep the reference lazy instead of descending.
 		if bind == t.Ref.Alias && sameArgs(bind, args, t.Ref.Args) {
-			return t
+			return t, true
 		}
-		return subst(t.Ref.Alias.Body, t.Ref.Alias, t.Ref.Args, nil, depth+1)
+		// a repeat anywhere on the path closes an alternating cycle
+		// (type A = {b: B} type B = {a: A}) the same way
+		key := refKey(t.Ref)
+		if seen[key] {
+			return t, true
+		}
+		seen[key] = true
+		defer delete(seen, key)
+		return subst(t.Ref.Alias.Body, t.Ref.Alias, t.Ref.Args, nil, depth+1, seen)
 	}
-	return t
+	return t, false
 }
 
 // substP substitutes inside an optional pack slot.
-func substP(t *Type, bind *Alias, args []*Type, skip map[string]bool, depth int) *Type {
+func substP(t *Type, bind *Alias, args []*Type, skip map[string]bool, depth int, seen map[string]bool) (*Type, bool) {
 	if t == nil {
-		return nil
+		return nil, false
 	}
-	return subst(t, bind, args, skip, depth)
+	return subst(t, bind, args, skip, depth, seen)
 }
 
 // shadowed copies skip with a nested signature's generic names added.
