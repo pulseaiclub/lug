@@ -3,9 +3,10 @@ package pkgmgr
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 )
 
 // LockfileName is the tree's lockfile, next to the installed packages. It
@@ -127,7 +128,7 @@ func prune(root string, lock *Lockfile) ([]string, error) {
 		delete(lock.Dependencies, name)
 		removed = append(removed, name)
 	}
-	sort.Strings(removed)
+	slices.Sort(removed)
 	return removed, nil
 }
 
@@ -168,11 +169,7 @@ func isEmptyDir(path string) (bool, error) {
 // pathPatterns builds the package.path additions for the tree: one src/?.lua
 // and src/?/init.lua pair per installed package, in name order.
 func pathPatterns(root string, lock *Lockfile) []string {
-	names := make([]string, 0, len(lock.Dependencies))
-	for name := range lock.Dependencies {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(lock.Dependencies))
 	var patterns []string
 	for _, name := range names {
 		entry := lock.Dependencies[name]
