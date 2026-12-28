@@ -144,29 +144,6 @@ func packItemOpt(name, f string, i *int, c byte, st *packState) packOpt {
 	return o
 }
 
-// packIntArg converts args[i] to an integer with Lua's rules.
-func packIntArg(name string, args []Value, i int) int64 {
-	v := Arg(args, i)
-	if n, ok := toInt64(v); ok {
-		return n
-	}
-	if _, ok := ToNumber(v); ok {
-		Errorf("bad argument #%d to '%s' (number has no integer representation)", i+1, name)
-	}
-	Errorf("bad argument #%d to '%s' (number expected, got %s)", i+1, name, v.Type())
-	return 0
-}
-
-// packFloatArg converts args[i] to a number.
-func packFloatArg(name string, args []Value, i int) float64 {
-	v := Arg(args, i)
-	if f, ok := ToNumber(v); ok {
-		return f
-	}
-	Errorf("bad argument #%d to '%s' (number expected, got %s)", i+1, name, v.Type())
-	return 0
-}
-
 // packCheckRange raises "integer overflow" when v does not fit o's size and
 // signedness. Widths of 8 bytes hold every int64 as-is; unsigned views keep
 // the exact two's complement.
@@ -236,7 +213,7 @@ func packPad(off, align int) int {
 
 // strPack implements string.pack: values follow the format, one per item.
 func strPack(env *Env, args []Value) []Value {
-	f := osStr("pack", args, 0)
+	f := checkStr("pack", args, 0)
 	i := 0
 	st := newPackState()
 	b := make([]byte, 0, 16)
@@ -255,28 +232,28 @@ func strPack(env *Env, args []Value) []Value {
 		case 'x':
 			b = append(b, 0)
 		case 'f', 'd', 'n':
-			v := packFloatArg("pack", args, argi)
+			v := checkNum("pack", args, argi)
 			bits := uint64(math.Float64bits(v))
 			if o.size == 4 {
 				bits = uint64(math.Float32bits(float32(v)))
 			}
 			b = packAppendUint(b, bits, o.size, st.little)
 		case 's':
-			s := osStr("pack", args, argi)
+			s := checkStr("pack", args, argi)
 			if uint64(len(s)) >= uint64(1)<<(8*uint(o.size)) {
 				ErrorString("string longer than given size")
 			}
 			b = packAppendUint(b, uint64(len(s)), o.size, st.little)
 			b = append(b, s...)
 		case 'z':
-			s := osStr("pack", args, argi)
+			s := checkStr("pack", args, argi)
 			if strings.IndexByte(s, 0) >= 0 {
 				ErrorString("string contains zeros")
 			}
 			b = append(b, s...)
 			b = append(b, 0)
 		default: // integer items
-			v := packIntArg("pack", args, argi)
+			v := checkInt("pack", args, argi)
 			packCheckRange(v, o)
 			b = packAppendUint(b, uint64(v), o.size, st.little)
 		}
@@ -287,7 +264,7 @@ func strPack(env *Env, args []Value) []Value {
 
 // strPacksize implements string.packsize: the exact size strPack produces.
 func strPacksize(env *Env, args []Value) []Value {
-	f := osStr("packsize", args, 0)
+	f := checkStr("packsize", args, 0)
 	i := 0
 	st := newPackState()
 	total := 0
@@ -309,8 +286,8 @@ func strPacksize(env *Env, args []Value) []Value {
 // strUnpack implements string.unpack: one value per item, then the position
 // after the last one read.
 func strUnpack(env *Env, args []Value) []Value {
-	f := osStr("unpack", args, 0)
-	s := osStr("unpack", args, 1)
+	f := checkStr("unpack", args, 0)
+	s := checkStr("unpack", args, 1)
 	i := 0
 	st := newPackState()
 	// The start position follows posrelatI: zero means the beginning,

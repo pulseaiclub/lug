@@ -53,6 +53,56 @@ func Arg(args []Value, i int) Value {
 	return Nil
 }
 
+// checkArg converts args[i] with conv, raising the standard "bad argument"
+// error (want names the expected type) when the conversion fails. It is the
+// shared core of the check* coercions below, luaL_check* style.
+func checkArg[T any](name string, args []Value, i int, conv func(Value) (T, bool), want string) T {
+	v := Arg(args, i)
+	if t, ok := conv(v); ok {
+		return t
+	}
+	Errorf("bad argument #%d to '%s' (%s expected, got %s)", i+1, name, want, v.Type())
+	var zero T
+	return zero
+}
+
+// checkNum coerces args[i] to a number (Lua's luaL_checknumber: numbers and
+// numeric strings).
+func checkNum(name string, args []Value, i int) float64 {
+	return checkArg(name, args, i, ToNumber, "number")
+}
+
+// strCoerce applies Lua's string coercion: strings pass, numbers convert.
+func strCoerce(v Value) (string, bool) {
+	switch {
+	case v.IsString():
+		return v.Str(), true
+	case v.IsNumber():
+		return NumToStr(v.Num()), true
+	}
+	return "", false
+}
+
+// checkStr coerces args[i] to a string (Lua's luaL_checkstring also accepts
+// numbers).
+func checkStr(name string, args []Value, i int) string {
+	return checkArg(name, args, i, strCoerce, "string")
+}
+
+// checkInt coerces args[i] to an integer (Lua's luaL_checkinteger: an
+// integral float, or a string convertible to one).
+func checkInt(name string, args []Value, i int) int64 {
+	v := Arg(args, i)
+	if n, ok := toInt64(v); ok {
+		return n
+	}
+	if _, ok := ToNumber(v); ok {
+		Errorf("bad argument #%d to '%s' (number has no integer representation)", i+1, name)
+	}
+	Errorf("bad argument #%d to '%s' (number expected, got %s)", i+1, name, v.Type())
+	return 0
+}
+
 // Tail returns args[i:], the vararg tail of a function's parameters.
 func Tail(args []Value, i int) []Value {
 	if i >= len(args) {

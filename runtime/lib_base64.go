@@ -13,12 +13,12 @@ func installBase64(e *Env) {
 	reg := func(name string, fn Fn) { lib.Set(String(name), NewClosure(fn, "base64."+name)) }
 
 	reg("encode", func(env *Env, args []Value) []Value {
-		in := osStr("base64.encode", args, 0)
+		in := checkStr("base64.encode", args, 0)
 		return []Value{String(base64.StdEncoding.EncodeToString([]byte(in)))}
 	})
 
 	reg("decode", func(env *Env, args []Value) []Value {
-		in := stripASCIIWhitespace(osStr("base64.decode", args, 0))
+		in := stripASCIIWhitespace(checkStr("base64.decode", args, 0))
 		// Unpadded input is common; the padding carries no information.
 		out, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(in, "="))
 		if err != nil {
@@ -28,12 +28,12 @@ func installBase64(e *Env) {
 	})
 
 	reg("url_encode", func(env *Env, args []Value) []Value {
-		in := osStr("base64.url_encode", args, 0)
+		in := checkStr("base64.url_encode", args, 0)
 		return []Value{String(base64.RawURLEncoding.EncodeToString([]byte(in)))}
 	})
 
 	reg("url_decode", func(env *Env, args []Value) []Value {
-		in := stripASCIIWhitespace(osStr("base64.url_decode", args, 0))
+		in := stripASCIIWhitespace(checkStr("base64.url_decode", args, 0))
 		out, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(in, "="))
 		if err != nil {
 			Errorf("base64.url_decode: %v", err)
