@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pulseaiclub/lug/internal/ast"
 	"github.com/pulseaiclub/lug/internal/interp"
 	lg "github.com/pulseaiclub/lug/runtime"
 )
@@ -14,6 +15,15 @@ func TestLocalBindings(t *testing.T) {
 		want      []float64
 	}{
 		{"extra values", `local x = 1, 2; return x`, []float64{1}},
+		{"exit past locals to final labels", `
+			local n = 1
+			do
+				if true then goto done end
+				local x = 2
+				n = x
+				::done:: ::last::
+			end
+			return n`, []float64{1}},
 		{"shadowing", `local x=1; local f=function()return x end; local x=2; return f()`, []float64{1}},
 		{"shared outer binding", `
 			local x, get, inc = 1
@@ -75,6 +85,35 @@ func TestLocalBindings(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestInvalidGoto(t *testing.T) {
+	for _, tc := range []struct{ src, msg string }{
+		{`goto L; do ::L:: end`, "no visible label"},
+		{`if true then goto L else ::L:: end`, "no visible label"},
+		{`local function f() goto L; do ::L:: end end`, "no visible label"},
+		{`::L:: ::L::`, "already defined"},
+		{`goto L; local x; ::L:: return x`, "scope of local"},
+		{`do local y; goto L end; local function f() end; ::L:: return f`, "scope of local"},
+		{`repeat goto L; local x; ::L:: until x`, "scope of local"},
+	} {
+		if _, err := interp.Parse(tc.src, "=goto"); err == nil || !strings.Contains(err.Error(), tc.msg) {
+			t.Errorf("%s: got %v, want error containing %q", tc.src, err, tc.msg)
+		}
+	}
+}
+
+// Compile also accepts ASTs that did not pass through the parser.
+func TestUnhandledGoto(t *testing.T) {
+	jump := &ast.GotoStmt{Label: "missing"}
+	for _, stmt := range []ast.Stmt{jump, &ast.CallStmt{Call: &ast.CallExpr{
+		Fn: &ast.FuncExpr{Body: &ast.Block{Stmts: []ast.Stmt{jump}}},
+	}}} {
+		p := interp.Compile(&ast.File{Stmts: []ast.Stmt{stmt}}, "=goto")
+		if _, err := p.Run(lg.New()); err == nil || !strings.Contains(err.Error(), "no visible label 'missing'") {
+			t.Errorf("%T: unexpected error: %v", stmt, err)
+		}
 	}
 }
 

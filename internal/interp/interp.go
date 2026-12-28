@@ -292,8 +292,7 @@ func (p *Program) Chunk() lg.Fn {
 			defer env.PopFrame()
 		}
 		f := &frame{prog: p, env: env, args: args, scope: newScope(nil, p.locals[p.top])}
-		f.block(p.top)
-		return f.rets
+		return f.run(p.top)
 	}
 }
 
@@ -409,6 +408,13 @@ type frame struct {
 	args    []lg.Value // varargs (arguments beyond the named parameters)
 	rets    []lg.Value // set by return
 	gotoLbl string     // pending goto target
+}
+
+func (f *frame) run(body *ast.Block) []lg.Value {
+	if f.block(body) == flowGoto {
+		lg.Errorf("no visible label '%s' for goto", f.gotoLbl)
+	}
+	return f.rets
 }
 
 func (f *frame) block(b *ast.Block) flow {
@@ -936,10 +942,7 @@ func (f *frame) funcValue(name string, params []string, vararg bool, body *ast.B
 		if vararg {
 			nf.args = lg.Tail(args, len(params))
 		}
-		if fl := nf.block(body); fl == flowReturn {
-			return nf.rets
-		}
-		return nil
+		return nf.run(body)
 	}, closureName(name))
 	return fn
 }

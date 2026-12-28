@@ -401,45 +401,78 @@ func (p *parser) parseFuncBody(line int) (params []string, vararg bool, body *as
 	return params, vararg, body
 }
 
-// checkLabels verifies that every goto in a function body has a matching
-// label in the same function (Lua's label visibility, approximated).
+// checkLabels resolves jumps within one function. Each enclosing block stays
+// at the statement containing the jump, so inner locals cannot mask a jump
+// over a declaration in the target block.
 func (p *parser) checkLabels(b *ast.Block) {
-	labels := map[string]bool{}
-	var gotos []string
-	var walk func(stmts []ast.Stmt)
-	walk = func(stmts []ast.Stmt) {
-		for _, s := range stmts {
-			switch v := s.(type) {
+	type block struct {
+		parent *block
+		pc     int
+		labels map[string]int // index of the last local before each label, or -1
+	}
+	var walk func(*ast.Block, *block, bool)
+	walk = func(b *ast.Block, outer *block, repeat bool) {
+		s := block{parent: outer, labels: make(map[string]int)}
+		// Trailing labels are outside the locals' scope, except in repeat,
+		// where the until condition still sees those locals.
+		end := len(b.Stmts)
+		for !repeat && end > 0 {
+			if _, ok := b.Stmts[end-1].(*ast.LabelStmt); !ok {
+				break
+			}
+			end--
+		}
+		last := -1
+		for i, st := range b.Stmts {
+			switch v := st.(type) {
+			case *ast.LocalStmt, *ast.LocalFuncStmt:
+				last = i
 			case *ast.LabelStmt:
-				labels[v.Name] = true
+				if _, exists := s.labels[v.Name]; exists {
+					p.errorf("label '%s' already defined", v.Name)
+				}
+				if i >= end {
+					last = -1
+				}
+				s.labels[v.Name] = last
+			}
+		}
+		for i, st := range b.Stmts {
+			s.pc = i
+			switch v := st.(type) {
 			case *ast.GotoStmt:
-				gotos = append(gotos, v.Label)
+				for target := &s; ; target = target.parent {
+					if target == nil {
+						p.errorf("no visible label '%s' for goto", v.Label)
+					}
+					if last, ok := target.labels[v.Label]; ok {
+						if last > target.pc {
+							p.errorf("goto '%s' at line %d jumps into the scope of local variable", v.Label, v.Line)
+						}
+						break
+					}
+				}
 			case *ast.DoStmt:
-				walk(v.Body.Stmts)
+				walk(v.Body, &s, false)
 			case *ast.WhileStmt:
-				walk(v.Body.Stmts)
+				walk(v.Body, &s, false)
 			case *ast.RepeatStmt:
-				walk(v.Body.Stmts)
+				walk(v.Body, &s, true)
 			case *ast.IfStmt:
 				for _, blk := range v.Blocks {
-					walk(blk.Stmts)
+					walk(blk, &s, false)
 				}
 				if v.Else != nil {
-					walk(v.Else.Stmts)
+					walk(v.Else, &s, false)
 				}
 			case *ast.NumForStmt:
-				walk(v.Body.Stmts)
+				walk(v.Body, &s, false)
 			case *ast.GenForStmt:
-				walk(v.Body.Stmts)
+				walk(v.Body, &s, false)
 			}
 		}
 	}
-	walk(b.Stmts)
-	for _, g := range gotos {
-		if !labels[g] {
-			p.errorf("no visible label '%s' for goto", g)
-		}
-	}
+	walk(b, nil, false)
 }
 
 func (p *parser) parseExprStat(line int) ast.Stmt {
