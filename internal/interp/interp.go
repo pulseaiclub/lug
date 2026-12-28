@@ -422,8 +422,8 @@ func labelIndex(b *ast.Block, name string) (int, bool) {
 func (f *frame) stmt(s ast.Stmt) flow {
 	switch x := s.(type) {
 	case *ast.LocalStmt:
-		// The single-name case dominates real code and needs no slice.
-		if len(x.Names) == 1 {
+		// Extra initializers still need evaluation for their side effects.
+		if len(x.Names) == 1 && len(x.Vals) <= 1 {
 			v := lg.Nil
 			if len(x.Vals) == 1 {
 				v = f.eval(x.Vals[0])
@@ -518,22 +518,21 @@ func (f *frame) inScope(b *ast.Block) flow {
 	return fl
 }
 
+func (f *frame) forNumber(e ast.Expr, part string) float64 {
+	v := f.eval(e)
+	n, ok := lg.ToNumber(v)
+	if !ok {
+		lg.Errorf("bad 'for' %s (number expected, got %s)", part, v.Type())
+	}
+	return n
+}
+
 func (f *frame) numFor(x *ast.NumForStmt) flow {
-	initV, ok := lg.ToNumber(f.eval(x.Init))
-	if !ok {
-		lg.Errorf("bad 'for' initial value (number expected, got %s)", typeOf(f.eval(x.Init)))
-	}
-	limitV, ok := lg.ToNumber(f.eval(x.Limit))
-	if !ok {
-		lg.Errorf("bad 'for' limit (number expected, got %s)", typeOf(f.eval(x.Limit)))
-	}
+	initV := f.forNumber(x.Init, "initial value")
+	limitV := f.forNumber(x.Limit, "limit")
 	step := 1.0
 	if x.Step != nil {
-		s, ok := lg.ToNumber(f.eval(x.Step))
-		if !ok {
-			lg.Errorf("bad 'for' step (number expected, got %s)", typeOf(f.eval(x.Step)))
-		}
-		step = s
+		step = f.forNumber(x.Step, "step")
 	}
 	if step == 0 {
 		lg.ErrorString("'for' step is zero")
@@ -931,5 +930,3 @@ func (f *frame) discard(e ast.Expr) {
 		f.eval(e)
 	}
 }
-
-func typeOf(v lg.Value) string { return v.Type() }
