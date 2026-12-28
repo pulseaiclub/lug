@@ -2,6 +2,12 @@
 -- HMAC-SHA256 signature arrive as strings, exactly what a provider delivers,
 -- and nothing here touches the network.
 
+-- The delivery arrives as host-set globals; locals give them their types.
+local secret: string = secret
+local payload: string = payload
+local signature: string = signature
+local sent_at: number = sent_at
+
 -- 1. The check itself: HMAC-SHA256 over the raw body, compared against the
 -- signature. Bodies are byte strings, so no encoding step is needed.
 print("signature ok:", crypto.hmac_sha256(secret, payload) == signature)

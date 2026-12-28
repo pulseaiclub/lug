@@ -1,7 +1,7 @@
 -- The io library's file handles, plus the os file helpers. Every path lives
 -- under work, a directory the Go host created for this run.
 
-local function path(name)
+local function path(name: string): string
 	return work .. "/" .. name
 end
 
@@ -36,11 +36,11 @@ f:close()
 
 -- 4. io.lines opens, iterates and closes in one statement; file:lines is
 -- the same iterator on a handle you open and close yourself.
-for line in io.lines(path("people.txt")) do
+for line: string in io.lines(path("people.txt")) do
 	print("lines:", line)
 end
 f = assert(io.open(path("people.txt"), "r"))
-local count = 0
+local count: number = 0
 for _ in f:lines() do
 	count = count + 1
 end

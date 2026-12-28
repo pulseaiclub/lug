@@ -1677,6 +1677,15 @@ func (c *Checker) binExpr(x *ast.BinExpr) *Type {
 	case ast.OpAnd, ast.OpOr:
 		l := c.infer(x.L)
 		r := c.infer(x.R)
+		// `a or b` where b cannot be nil cannot produce nil: what types
+		// `spec.workers or 4` without a refinement pass
+		if x.Op == ast.OpOr && !IsNilable(r) {
+			if d := dropNil(l); d != nil {
+				l = d
+			} else {
+				return r // nil or b is exactly b
+			}
+		}
 		return unionOf([]*Type{l, r})
 	}
 	lt := c.infer(x.L)
@@ -1759,12 +1768,14 @@ func (c *Checker) comparableKind(t *Type) bool {
 	return true
 }
 
-// strictNumber reports a definitely-number-or-numeric-string type, with no
-// any in sight: only then can number-vs-string comparisons be flagged.
+// strictNumber reports a definitely-number type, with no any in sight: only
+// then can number-vs-string comparisons be flagged. A plain string stays
+// out — two strings compare legally (lexicographic) — while a known string
+// literal against a number can only be the run time's mix.
 func (c *Checker) strictNumber(t *Type) bool {
 	t = t.Deref()
 	switch t.Kind {
-	case KNumber, KString, KStrSingleton:
+	case KNumber, KStrSingleton:
 		return true
 	case KUnion:
 		for _, p := range t.Parts {
@@ -1801,6 +1812,14 @@ func (c *Checker) strictString(t *Type) bool {
 // assignable reports whether a value of type sub may flow where sup is
 // expected. any flows both ways; unknown accepts everything.
 func (c *Checker) assignable(sub, sup *Type) bool {
+	// Identity must be tested before dereferencing: Deref rebuilds nodes,
+	// so the same recursive alias dereferences to a fresh instance every
+	// time and the structural walk below would never close. Aliases are
+	// interned (one KRef per invocation), so equal pointers mean equal
+	// types — a `(self: T) -> ...` method compares as itself.
+	if sub == sup {
+		return true
+	}
 	sub, sup = sub.Deref(), sup.Deref()
 	if sub == sup {
 		return true
@@ -2061,9 +2080,18 @@ func (c *Checker) assignBinding(b *Binding, vt *Type, line int, what string) {
 // ---------------------------------------------------------------------------
 
 // unionOf builds a union, collapsing to a single part when there is one and
-// to any when nothing is known.
+// to any when nothing is known. Identical parts are kept once: the same
+// node may arrive from both operands (`t? or t`).
 func unionOf(parts []*Type) *Type {
 	var out []*Type
+	seen := make(map[*Type]bool, len(parts))
+	add := func(t *Type) {
+		if seen[t] {
+			return
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
 	for _, p := range parts {
 		if p == nil {
 			continue
@@ -2072,10 +2100,12 @@ func unionOf(parts []*Type) *Type {
 			return p
 		}
 		if p.Kind == KUnion {
-			out = append(out, p.Parts...)
+			for _, e := range p.Parts {
+				add(e)
+			}
 			continue
 		}
-		out = append(out, p)
+		add(p)
 	}
 	switch len(out) {
 	case 0:
@@ -2084,6 +2114,29 @@ func unionOf(parts []*Type) *Type {
 		return out[0]
 	}
 	return Union(out...)
+}
+
+// dropNil removes nil from t for `a or b` with a non-nil-able b. It reports
+// nil when nothing survives (t was nil or all-nil), which the caller reads
+// as "the result is exactly b".
+func dropNil(t *Type) *Type {
+	t = t.Deref()
+	switch t.Kind {
+	case KNil:
+		return nil
+	case KUnion:
+		var parts []*Type
+		for _, p := range t.Parts {
+			if d := dropNil(p); d != nil {
+				parts = append(parts, d)
+			}
+		}
+		if len(parts) == 0 {
+			return nil
+		}
+		return unionOf(parts)
+	}
+	return t
 }
 
 // variadicElem unwraps ...T (and the last element of an explicit pack).

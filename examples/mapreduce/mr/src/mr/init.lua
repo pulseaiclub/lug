@@ -27,7 +27,15 @@ local M = {}
 -- spec.on_progress  function(done, total), called between inputs
 --
 -- Returns a table mapping key -> reduced value.
-function M.job(spec)
+type JobSpec = {
+	inputs: { any },
+	map: (item: any) -> { [string]: any },
+	reduce: ((key: string, values: { any }) -> any)?,
+	workers: number?,
+	on_progress: ((done: number, total: number) -> ())?,
+}
+
+function M.job(spec: JobSpec): { [string]: any }
 	local inputs = spec.inputs
 	if inputs == nil then
 		error("mr.job: spec.inputs is required")
@@ -47,8 +55,8 @@ function M.job(spec)
 
 	local grouped = {} -- key -> list of emitted values
 	local cursor = 1
-	local done = 0
-	local total = #inputs
+	local done: number = 0
+	local total: number = #inputs
 
 	local workers = {}
 	for _ = 1, worker_count do
@@ -88,7 +96,7 @@ function M.job(spec)
 		for i = 1, worker_count do
 			local co = running[i]
 			if co ~= nil then
-				local ok, err = coroutine.resume(co)
+				local ok: boolean, err = coroutine.resume(co)
 				if not ok then
 					M.shutdown(running)
 					error(err, 0)
@@ -117,7 +125,7 @@ end
 -- The driver calls this when a worker fails, so suspensions never leak
 -- their goroutines. pairs, not #workers: workers that already finished are
 -- cleared holes, and a hole ends a # sequence.
-function M.shutdown(workers)
+function M.shutdown(workers: { thread? })
 	for i, co in pairs(workers) do
 		if type(co) == "thread" and coroutine.status(co) == "suspended" then
 			coroutine.close(co)
@@ -128,9 +136,9 @@ end
 
 -- mr.sum(values) -> number: sum a list. mr.job uses it as the default
 -- reduce, which ignores the key.
-function M.sum(values)
-	local total = 0
-	for _, v in ipairs(values) do
+function M.sum(values: { number }): number
+	local total: number = 0
+	for _, v: number in ipairs(values) do
 		total = total + v
 	end
 	return total

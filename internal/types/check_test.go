@@ -59,6 +59,8 @@ func TestChecksClean(t *testing.T) {
 		`local digest = crypto.hmac_sha256("k", "m"); hex.encode(digest)`,
 		`http.request{url = "https://x", timeout = 1}`,
 		`select("#", 1, 2)`,
+		`local rec: string = string.pack(">I2s1", 42, "lug"); print(string.packsize(">I2i3"), rec:len())
+local n, name, pos = string.unpack(">I2s1", rec)`,
 		// methods on annotated tables
 		`local M: {f: (number) -> number} = {f = function(x) return x end}; print(M.f(2))`,
 		// generic instantiation
@@ -77,11 +79,22 @@ local x: A = {b = {a = {b = {}}}}`,
 		`local function fib(n: number): number if n < 2 then return n end return fib(n - 1) + fib(n - 2) end`,
 		// typeof
 		`local t = {a = 1}; local u: typeof(t) = {a = 2}`,
+		// a method whose self is the alias itself must not diverge
+		`type T = { f: (self: T) -> number }
+local t: T = { f = function(self) return 1 end }
+print(t.f(t))`,
 		// for loops
 		`for i: number = 1, 10 do print(i) end`,
 		`for k: string, v: number in pairs({}) do print(k, v) end`,
 		// nil is guarded only where it can really flow
 		`local x: number? = nil; if x then print(x) end`,
+		// two strings order legally, and `or` drops nil for a plain default
+		`local a: string = "x"
+local b: string = "y"
+if a < b then print(a) end`,
+		`local w: number? = nil
+local n: number = w or 4
+print(n)`,
 		// declared but not yet assigned: reads see the type with nil
 		`local f: () -> number; print(f)`,
 		`local n: number; n = 5; print(n + 1)`,
@@ -198,6 +211,9 @@ local s: string = id()`, "argument 'x' is missing"},
 		{`string.format(5)`, "not assignable"},
 		{`math.floor("x")`, "not assignable"},
 		{`math.nothing()`, `Field "nothing" is missing`},
+		{`string.pack(42)`, "not assignable"},
+		{`string.packsize(true)`, "not assignable"},
+		{`local n: number = string.unpack(">i4", "abcd")`, "not assignable"},
 		// for loops
 		{`for i: number = "a", 10 do end`, `bound must be a number, got '"a"'`},
 		{`for i = "10", 20 do end`, ""}, // numeric strings coerce

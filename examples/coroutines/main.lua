@@ -5,7 +5,7 @@
 -- 1. create/resume/yield: the body suspends with yield, resume returns the
 -- yielded values and parks, the next resume's arguments become yield's
 -- results. status reports the four states (suspended/running/normal/dead).
-local co = coroutine.create(function(a, b)
+local co = coroutine.create(function(a: number, b: number)
 	print("body got:  ", a, b)
 	local back = coroutine.yield(a + b)
 	print("body got:  ", back)
@@ -18,8 +18,8 @@ print("status:    ", coroutine.status(co))        -- dead
 
 -- 2. A generator: coroutine.wrap returns a function that resumes the body;
 -- each call produces the next yielded value until the body returns.
-local squares = {}
-for v in coroutine.wrap(function()
+local squares: {number} = {}
+for v: number in coroutine.wrap(function()
 	for i = 1, 4 do
 		coroutine.yield(i * i)
 	end
@@ -31,7 +31,7 @@ print("generator: " .. table.concat(squares, " "))
 -- 3. yield works across pcall: the yield suspends the whole body, and the
 -- resume's arguments arrive as the yield's results inside the pcall.
 local co3 = coroutine.create(function()
-	local ok, msg = pcall(function() return coroutine.yield("from-pcall") end)
+	local ok: boolean, msg: string? = pcall(function() return coroutine.yield("from-pcall") end)
 	return "resumed-with:" .. tostring(msg)
 end)
 print("resume 1:  ", coroutine.resume(co3))       -- true from-pcall
@@ -39,7 +39,7 @@ print("resume 2:  ", coroutine.resume(co3, "hi")) -- true resumed-with:hi
 
 -- 4. Host (Go) functions yield too: host_step yields once per call, on the
 -- body's goroutine, and returns the next resume's first argument.
-local co4 = coroutine.create(function()
+local co4 = coroutine.create(function(): string
 	return host_step("step-1")
 end)
 print("resume 1:  ", coroutine.resume(co4))        -- true step-1

@@ -57,6 +57,11 @@ func builtinGlobals() map[string]*Type {
 		prop("match", sigt([]Param{p(String), p(String), p(opt(Number))}, nil, vari(Any))),
 		prop("gmatch", sig([]Param{p(String), p(String)}, sigt(nil, nil, vari(String)))),
 		prop("gsub", sig([]Param{p(String), p(String), p(Any), p(opt(Number))}, String, Number)),
+		// string.pack takes any number of values; unpack returns however
+		// many the format asks for, followed by the next position
+		prop("pack", sigv([]Param{p(String)}, vari(Any), String)),
+		prop("packsize", sig([]Param{p(String)}, Number)),
+		prop("unpack", sigt([]Param{p(String), p(String), p(opt(Number))}, vari(Any), Number)),
 	)
 	tableLib := lib(
 		// insert takes (t, v) or (t, pos, v); the slots stay any so both
