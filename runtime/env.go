@@ -76,17 +76,37 @@ type Env struct {
 
 // EnterDepth accounts for one interpreted call and returns its depth and a
 // bound release function. Binding the release to the selected chain matters
-// when a coroutine is closed while its body is unwinding.
+// when a coroutine is closed while its body is unwinding. The interpreter
+// uses EnterDepthCounter, which avoids the per-call release closure.
 func (e *Env) EnterDepth() (int64, func()) {
-	if e == nil {
+	counter := e.depthCounter()
+	if counter == nil {
 		return 0, func() {}
-	}
-	counter := &e.depth
-	if co := currentCoroutine(e); co != nil {
-		counter = &co.depth
 	}
 	n := counter.Add(1)
 	return n, func() { counter.Add(-1) }
+}
+
+// EnterDepthCounter is EnterDepth without the release closure: the caller
+// decrements the returned counter of the running chain (the Env's own, or the
+// running coroutine's) once the call is over. A nil Env returns a nil counter
+// and callers must skip the decrement.
+func (e *Env) EnterDepthCounter() (int64, *atomic.Int64) {
+	counter := e.depthCounter()
+	if counter == nil {
+		return 0, nil
+	}
+	return counter.Add(1), counter
+}
+
+func (e *Env) depthCounter() *atomic.Int64 {
+	if e == nil {
+		return nil
+	}
+	if co := currentCoroutine(e); co != nil {
+		return &co.depth
+	}
+	return &e.depth
 }
 
 // Context returns the environment's context. It is context.Background unless

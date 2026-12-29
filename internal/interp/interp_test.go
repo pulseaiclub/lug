@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/pulseaiclub/lug/internal/interp"
@@ -293,5 +294,45 @@ func TestTracebackCoroutine(t *testing.T) {
 	}
 	if rets[2].Str() != "done" {
 		t.Fatalf("second resume = %q, want \"done\"", rets[2].Str())
+	}
+}
+
+// TestConcurrentClosureCapture calls one closure from several goroutines while
+// its body creates further closures. Each call walks the defining frame's
+// shared view chain during capture, which must not write to it: the chain is
+// marked once at closure creation and views are born marked. Run under -race;
+// a regression shows up as a write/write race on scope.captured.
+func TestConcurrentClosureCapture(t *testing.T) {
+	prog, err := interp.Parse(`
+return function(n)
+  local label = "v"
+  local inner = function() return label .. n end
+  return inner()
+end
+`, "=cc")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	env := lg.New()
+	defer env.Close()
+	rets, err := prog.Run(env)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	make := lg.Arg(rets, 0)
+	const rounds = 20
+	for r := 0; r < rounds; r++ {
+		var wg sync.WaitGroup
+		for g := 0; g < 4; g++ {
+			wg.Add(1)
+			go func(g int) {
+				defer wg.Done()
+				got := lg.ToString(lg.Call1(env, make, []lg.Value{lg.Int(int64(g))}))
+				if want := "v" + strconv.Itoa(g); got != want {
+					t.Errorf("round %d goroutine %d: got %q, want %q", r, g, got, want)
+				}
+			}(g)
+		}
+		wg.Wait()
 	}
 }

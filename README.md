@@ -491,8 +491,8 @@ the same work:
 
 | Workload | lug | gopher-lua |
 |---|---|---|
-| `fib(24)` (75k calls) | 32 ms | 8.5 ms |
-| 100k numeric loop with `%` | 4.5 ms | 8.6 ms |
+| `fib(24)` (75k calls) | 28 ms | 8.5 ms |
+| 100k numeric loop with `%` | 4.8 ms | 8.6 ms |
 
 Arithmetic-heavy code is faster than a bytecode VM, because there is no
 per-instruction dispatch table to walk. Call-heavy code is slower, because every

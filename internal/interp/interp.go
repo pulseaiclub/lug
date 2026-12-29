@@ -4,20 +4,23 @@
 // functions, pcall, coroutines, metatables, Bind and Expose.
 //
 // Cost, measured on an Apple M3 against gopher-lua's bytecode VM: fib(24) takes
-// 32ms here versus 8.5ms, and a 100k numeric loop 4.5ms versus 8.6ms. The tree
+// 28ms here versus 8.5ms, and a 100k numeric loop 4.8ms versus 8.6ms. The tree
 // walker dispatches every node through an interface type switch and boxes every
 // value in 48 bytes, which is why calls cost more than a VM's register moves;
 // in exchange there is nothing to generate, load or cache, and scripts can be
 // read from disk, a string or the network while the program runs.
 //
-// Two things dominate the design because they were measured, not guessed:
-// scopes preallocate their bindings (capacity computed at parse time) and are
+// Three things dominate the design because they were measured, not guessed:
+// scopes preallocate their bindings (capacity computed at parse time), are
 // reused across loop iterations unless the body contains a function literal,
-// and statement-level shapes like `local x = e` and `x = e` skip the temporary
+// and are recycled through a free list across calls (see scopeCache); and
+// statement-level shapes like `local x = e` and `x = e` skip the temporary
 // slices that a uniform "list of expressions" path would allocate.
 package interp
 
 import (
+	"sync"
+
 	"github.com/pulseaiclub/lug/internal/ast"
 	"github.com/pulseaiclub/lug/internal/parser"
 	lg "github.com/pulseaiclub/lug/runtime"
@@ -282,8 +285,10 @@ func (p *Program) Chunk() lg.Fn {
 		if env != nil {
 			env.CheckOpen()
 		}
-		n, leaveDepth := env.EnterDepth()
-		defer leaveDepth()
+		n, counter := env.EnterDepthCounter()
+		if counter != nil {
+			defer counter.Add(-1)
+		}
 		if n > maxDepth {
 			lg.Errorf("%s: stack overflow (interpreted call depth exceeds %d)", p.src, maxDepth)
 		}
@@ -291,8 +296,19 @@ func (p *Program) Chunk() lg.Fn {
 			token := env.PushChunkToken(p.src)
 			defer env.PopFrameToken(token)
 		}
-		f := &frame{prog: p, env: env, args: args, scope: newScope(nil, p.locals[p.top])}
-		return f.run(p.top)
+		f := &frame{prog: p, env: env, args: args, cache: takeScopeCache()}
+		// The deferred return keeps the cache reusable even when a Lua error
+		// unwinds through this call (pcall-heavy workloads recycle too); an
+		// open-coded defer of a plain function call allocates nothing.
+		defer putScopeCache(f.cache)
+		created := newScope(f.cache, nil, p.locals[p.top])
+		f.scope = created
+		rets := f.run(p.top)
+		if f.scope != created {
+			releaseScope(f.cache, f.scope)
+		}
+		releaseScope(f.cache, created)
+		return rets
 	}
 }
 
@@ -324,6 +340,16 @@ func (p *Program) Run(env *lg.Env, args ...lg.Value) (rets []lg.Value, err error
 type scope struct {
 	parent *scope
 	vars   []binding
+	// captured records that a closure froze a view of this scope (see
+	// capture); a captured scope never returns to the pool.
+	captured bool
+	// view marks a frozen view created by capture, whose whole parent chain
+	// is views too. Views are born captured, so re-capturing stops at them
+	// without writing — concurrent calls of one closure share the chain.
+	view bool
+	// pooled marks a scope already handed back, so nested block exits that
+	// walk the same scope skip it instead of enqueuing it twice.
+	pooled bool
 }
 
 type binding struct {
@@ -331,8 +357,78 @@ type binding struct {
 	val  lg.Value
 }
 
-func newScope(parent *scope, capacity int) *scope {
-	return &scope{parent: parent, vars: make([]binding, 0, capacity)}
+// Scopes live and die inside one interpreted call, which the interpreter
+// controls end to end — unlike script-visible tables, whose death only the
+// garbage collector sees. Each running call checks one scopeCache out of a
+// sync.Pool (one entry per P) and recycles its uncaptured scopes through it.
+// The checkout is per call, not per scope: pool round trips cost more than
+// the small allocations they replace, so they must be amortized.
+type scopeCache struct {
+	free []*scope // dead scopes, LIFO; the top usually fits the next ask
+}
+
+var scopePool = sync.Pool{
+	New: func() any { return &scopeCache{free: make([]*scope, 0, 8)} },
+}
+
+// maxScopeCacheFree bounds how many dead scopes one cache holds between
+// calls, so a recursion spike does not pin memory after it ends.
+const maxScopeCacheFree = 1024
+
+func takeScopeCache() *scopeCache { return scopePool.Get().(*scopeCache) }
+
+func putScopeCache(c *scopeCache) {
+	if cap(c.free) > maxScopeCacheFree {
+		c.free = make([]*scope, 0, 8)
+	}
+	scopePool.Put(c)
+}
+
+// newScope cuts a scope for capacity locals from the cache, reusing the top
+// entry when its capacity matches (the steady state for recursion and loops)
+// and scanning a little deeper before falling back to a fresh allocation.
+func newScope(c *scopeCache, parent *scope, capacity int) *scope {
+	if capacity < 0 {
+		capacity = 0
+	}
+	var s *scope
+	if c != nil {
+		free := c.free
+		// Newest first, so the steady recursion pattern (release scopes as
+		// the call returns, cut scopes as the next call starts) pops the
+		// exact entry without reordering the rest.
+		for i := len(free) - 1; i >= 0 && len(free)-1-i < 8; i-- {
+			if cap(free[i].vars) == capacity {
+				s = free[i]
+				// Swap with the newest so the younger entries stay pooled.
+				free[i] = free[len(free)-1]
+				c.free = free[:len(free)-1]
+				break
+			}
+		}
+	}
+	if s == nil {
+		s = &scope{vars: make([]binding, 0, capacity)}
+	}
+	s.parent = parent
+	s.captured = false
+	s.view = false
+	s.pooled = false
+	return s
+}
+
+// releaseScope returns s to the cache after clearing its slots, so dropped
+// locals do not pin tables and closures in memory. Captured scopes stay
+// garbage-collected: their slot storage is shared with closure views.
+func releaseScope(c *scopeCache, s *scope) {
+	if c == nil || s == nil || s.captured || s.pooled {
+		return
+	}
+	s.pooled = true
+	clear(s.vars[:cap(s.vars)])
+	s.vars = s.vars[:0]
+	s.parent = nil
+	c.free = append(c.free, s)
 }
 
 func (s *scope) declare(name string, v lg.Value) *binding {
@@ -346,18 +442,33 @@ func (s *scope) declare(name string, v lg.Value) *binding {
 }
 
 // capture freezes the visible names in every enclosing block. Only the slice
-// headers are copied: reads and writes still share the original bindings.
+// headers are copied: reads and writes still share the original bindings, and
+// the frozen length is semantic — bindings declared after the closure are
+// invisible to it, which is what makes shadowing work.
+//
+// Every real scope on the chain is marked, so none of them can be recycled
+// while a closure view is alive. A view is returned as is: its whole chain is
+// views, already marked, so concurrent calls of one closure re-capture
+// without ever writing to the shared chain.
 func (s *scope) capture() *scope {
 	if s == nil {
 		return nil
 	}
-	return &scope{parent: s.parent.capture(), vars: s.vars}
+	if s.view {
+		return s
+	}
+	s.captured = true
+	return &scope{view: true, captured: true, parent: s.parent.capture(), vars: s.vars}
 }
 
 // rewind drops n locals on a backward goto. If closures can still see the
 // exited slots, keep the surviving prefix as a parent and allocate a fresh
 // suffix. An earlier jump may already have split this block into segments.
-func (s *scope) rewind(n int, captured bool) *scope {
+//
+// The walk to ancestor scopes trusts the parser's label check: n counts only
+// locals that the label's block segment actually declared, so the walk always
+// bottoms out on a live ancestor with n within its length.
+func (s *scope) rewind(c *scopeCache, n int, captured bool) *scope {
 	if n == 0 {
 		return s
 	}
@@ -371,10 +482,14 @@ func (s *scope) rewind(n int, captured bool) *scope {
 		s = s.parent
 	}
 	if n == len(s.vars) {
-		return newScope(s.parent, space)
+		// The whole scope is consumed and the suffix takes its parent. The
+		// consumed scope is an ancestor owned by an enclosing block or call,
+		// not by this frame, so it is left to the garbage collector — only a
+		// scope's owner may recycle it.
+		return newScope(c, s.parent, space)
 	}
 	s.vars = s.vars[:len(s.vars)-n]
-	return newScope(s, space)
+	return newScope(c, s, space)
 }
 
 func (s *scope) lookup(name string) *binding {
@@ -405,9 +520,10 @@ type frame struct {
 	prog    *Program
 	env     *lg.Env
 	scope   *scope
-	args    []lg.Value // varargs (arguments beyond the named parameters)
-	rets    []lg.Value // set by return
-	gotoLbl string     // pending goto target
+	cache   *scopeCache // dead scopes of this call, recycled (see scopeCache)
+	args    []lg.Value  // varargs (arguments beyond the named parameters)
+	rets    []lg.Value  // set by return
+	gotoLbl string      // pending goto target
 }
 
 func (f *frame) run(body *ast.Block) []lg.Value {
@@ -435,7 +551,7 @@ func (f *frame) block(b *ast.Block) flow {
 							n++
 						}
 					}
-					f.scope = f.scope.rewind(n, f.prog.closure[b])
+					f.scope = f.scope.rewind(f.cache, n, f.prog.closure[b])
 				}
 				pc = idx
 				continue
@@ -505,18 +621,31 @@ func (f *frame) stmt(s ast.Stmt) flow {
 		outer := f.scope
 		for {
 			// The condition sees the body's locals, so it is evaluated while
-			// that scope is still installed.
-			f.scope = newScope(outer, f.prog.locals[x.Body])
+			// that scope is still installed; release only after it evaluates.
+			created := newScope(f.cache, outer, f.prog.locals[x.Body])
+			f.scope = created
 			fl := f.block(x.Body)
 			if fl == flowBreak {
+				if f.scope != created {
+					releaseScope(f.cache, f.scope)
+				}
+				releaseScope(f.cache, created)
 				f.scope = outer
 				return flowNormal
 			}
 			if fl != flowNormal {
+				if f.scope != created {
+					releaseScope(f.cache, f.scope)
+				}
+				releaseScope(f.cache, created)
 				f.scope = outer
 				return fl
 			}
 			done := lg.Truth(f.eval(x.Cond))
+			if f.scope != created {
+				releaseScope(f.cache, f.scope)
+			}
+			releaseScope(f.cache, created)
 			f.scope = outer
 			if done {
 				return flowNormal
@@ -554,8 +683,15 @@ func (f *frame) inScope(b *ast.Block) flow {
 		return f.block(b)
 	}
 	old := f.scope
-	f.scope = newScope(old, f.prog.locals[b])
+	created := newScope(f.cache, old, f.prog.locals[b])
+	f.scope = created
 	fl := f.block(b)
+	if f.scope != created {
+		// A backward goto split this block into segments; the replacement
+		// scope is owned here too.
+		releaseScope(f.cache, f.scope)
+	}
+	releaseScope(f.cache, created)
 	f.scope = old
 	return fl
 }
@@ -582,17 +718,21 @@ func (f *frame) numFor(x *ast.NumForStmt) flow {
 	outer := f.scope
 	defer func() { f.scope = outer }()
 	// The body shares its scope with the control variable, so both must fit.
-	reused := newScope(outer, 1+f.prog.locals[x.Body])
+	// A body with closures never uses it — each iteration gets its own scope.
 	fresh := f.prog.closure[x.Body]
+	var reused *scope
 	if !fresh {
+		reused = newScope(f.cache, outer, 1+f.prog.locals[x.Body])
 		reused.declare(x.Var, lg.Nil)
 	}
 	for v := initV; (step > 0 && v <= limitV) || (step < 0 && v >= limitV); v += step {
+		var iter *scope
 		if fresh {
 			// A closure in the body may capture the control variable, so each
 			// iteration needs its own binding.
-			f.scope = newScope(outer, 1+f.prog.locals[x.Body])
-			f.scope.declare(x.Var, lg.Number(v))
+			iter = newScope(f.cache, outer, 1+f.prog.locals[x.Body])
+			iter.declare(x.Var, lg.Number(v))
+			f.scope = iter
 		} else {
 			// Otherwise one binding is enough and the body's locals are dropped
 			// before the next iteration reuses the slots.
@@ -601,13 +741,26 @@ func (f *frame) numFor(x *ast.NumForStmt) flow {
 			f.scope = reused
 		}
 		fl := f.block(x.Body)
+		if fresh {
+			// Release a goto-split replacement first, then the iteration
+			// scope itself (releaseScope skips scopes closures captured).
+			if f.scope != iter {
+				releaseScope(f.cache, f.scope)
+			}
+			releaseScope(f.cache, iter)
+		} else if f.scope != reused {
+			releaseScope(f.cache, f.scope)
+		}
 		if fl == flowBreak {
+			releaseScope(f.cache, reused)
 			return flowNormal
 		}
 		if fl != flowNormal {
+			releaseScope(f.cache, reused)
 			return fl
 		}
 	}
+	releaseScope(f.cache, reused)
 	return flowNormal
 }
 
@@ -621,13 +774,17 @@ func (f *frame) genFor(x *ast.GenForStmt) flow {
 			return flowNormal
 		}
 		old := f.scope
-		f.scope = newScope(old, len(x.Names)+f.prog.locals[x.Body])
+		created := newScope(f.cache, old, len(x.Names)+f.prog.locals[x.Body])
+		f.scope = created
 		for i, name := range x.Names {
 			f.scope.declare(name, lg.Arg(rets, i))
 		}
 		fl := f.block(x.Body)
+		if f.scope != created {
+			releaseScope(f.cache, f.scope)
+		}
+		releaseScope(f.cache, created)
 		f.scope = old
-		_ = fl
 		if fl == flowBreak {
 			return flowNormal
 		}
@@ -946,22 +1103,31 @@ func (f *frame) funcValue(name string, params []string, vararg bool, body *ast.B
 		if env == nil {
 			env = defEnv
 		}
-		n, leaveDepth := env.EnterDepth()
-		defer leaveDepth()
+		n, counter := env.EnterDepthCounter()
+		if counter != nil {
+			defer counter.Add(-1)
+		}
 		if n > maxDepth {
 			lg.Errorf("stack overflow (interpreted call depth exceeds %d)", maxDepth)
 		}
 		token := env.PushFrameToken(prog.src, name)
 		defer env.PopFrameToken(token)
-		nf := frame{prog: prog, env: env, args: args}
-		nf.scope = newScope(parent, len(params)+prog.locals[body])
+		nf := frame{prog: prog, env: env, args: args, cache: takeScopeCache()}
+		defer putScopeCache(nf.cache)
+		created := newScope(nf.cache, parent, len(params)+prog.locals[body])
+		nf.scope = created
 		for i, p := range params {
 			nf.scope.declare(p, lg.Arg(args, i))
 		}
 		if vararg {
 			nf.args = lg.Tail(args, len(params))
 		}
-		return nf.run(body)
+		rets := nf.run(body)
+		if nf.scope != created {
+			releaseScope(nf.cache, nf.scope)
+		}
+		releaseScope(nf.cache, created)
+		return rets
 	}, closureName(name))
 	return fn
 }
