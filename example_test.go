@@ -102,9 +102,8 @@ func ExampleScript() {
 }
 
 func ExampleScript_TypeCheck() {
-	// Type annotations are optional syntax. Checking is a
-	// separate pass: it reports mismatches but never runs the script, and
-	// annotations are erased before interpretation.
+	// Type annotations are optional syntax. CheckString reports diagnostics
+	// without compiling or running the script; Compile uses them as a gate.
 	src := `
 type Point = { x: number, y: number }
 local function dist(a: Point, b: Point): number

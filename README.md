@@ -2,15 +2,15 @@
 
 [![ci](https://github.com/pulseaiclub/lug/actions/workflows/ci.yml/badge.svg)](https://github.com/pulseaiclub/lug/actions/workflows/ci.yml)
 
-Lua as a **Go library**. Import it, hand it a script, run it: source is parsed
-and interpreted at run time, so there is no build step, no generated code and no
-Go toolchain in the loop. lug is not a command and ships no binary — the API is
-the product.
+Lua as a **Go library**. Import it, hand it a script, run it: source is parsed,
+type-checked, lowered to IR and executed by a VM at run time. There is no
+build step, generated code or Go toolchain in the loop. lug is not a command
+and ships no binary — the API is the product.
 
 - **Lua 5.4 syntax** — closures, metatables, varargs, coroutines, `goto`,
   integer division, bitwise operators, `<const>` attributes.
-- **Luau-style types** — optional type annotations with a checker that never
-  executes: annotated code is verified, unannotated code stays unchecked.
+- **Luau-style types** — gradual annotations checked as a mandatory compile
+  gate; unannotated code stays unchecked.
 - **Typed Go interop** — bind any Go function, expose any Go value; fields and
   methods stay reachable from Lua. Reflection happens once at bind time.
 - **Embedding** — run Lua directly inside the Go process, with one environment
@@ -75,9 +75,10 @@ see each other's globals.
 
 ## Type annotations
 
-Scripts can carry Luau-style type annotations. They are pure syntax: the
-interpreter erases them, so an annotated script runs exactly like the same
-script without them. Checking is a separate pass a host runs when it wants:
+Scripts can carry Luau-style type annotations. The default `Compile` path
+checks them before lowering to the VM, and returns a `TypedCompileError` when
+analysis finds a mismatch. Use `CheckString` or `CheckFile` to inspect
+diagnostics without compiling or running a script:
 
 ```go
 errs, err := lug.CheckString(src, "plugin.lua")
@@ -145,7 +146,7 @@ rets, err = lug.DoFile(env, "scripts/init.lua")
 Compile once, run often — from any number of goroutines:
 
 ```go
-s, err := lug.CompileFile("scripts/init.lua") // syntax error at compile time
+s, err := lug.CompileFile("scripts/init.lua") // syntax or type error at compile time
 if err != nil {
 	return err
 }
@@ -181,8 +182,8 @@ may take any number of parameters of any types, and Go's type sets cannot expres
 
 ## Loading scripts and modules from Lua
 
-Importing `lug` links the interpreter, which installs `load`, `loadfile`,
-`dofile` and `require`:
+Importing `lug` installs the typed VM loader for `load`, `loadfile`, `dofile`
+and `require`:
 
 ```lua
 local chunk = load("return 6 * 7")     -- nil, message on a syntax error
@@ -531,7 +532,7 @@ internal/lexer         Lua 5.4 lexer
 internal/ast           surface AST
 internal/parser        recursive-descent parser with precedence climbing
 internal/types         the Luau-style type system (annotations, aliases, checker)
-internal/interp        the interpreter: AST -> values
+internal/interp        the unchecked AST interpreter oracle
 internal/pkgmgr        the package manager engine (registry, resolver, install tree)
 runtime/               values, tables, closures, metatables, stdlib, coroutines
 examples/embed         run-time plugin host with per-script environments
@@ -546,10 +547,12 @@ examples/webhook       HMAC-SHA256 verification with crypto, hex and time
 ```
 
 Only the root package, `runtime` and the `examples` are public API; everything
-under `internal/` may change without notice. The interpreter and the runtime are
-separate on purpose: the runtime knows nothing about the AST, and the interpreter
-only uses the exported runtime API. A `Script` is just an `Fn`, which is why
-interpreted functions, Go functions and library functions are interchangeable.
+under `internal/` may change without notice. The VM, unchecked AST interpreter
+and runtime are separate on purpose: the runtime knows nothing about the AST,
+and both execution paths use the same exported runtime API. A `Script` is just
+an `Fn`, which is why Lua functions, Go functions and library functions are
+interchangeable. `CompileUnchecked` is an explicit compatibility route for the
+AST oracle; it is not used by default compilation or runtime loading.
 
 ## Testing
 

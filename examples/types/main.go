@@ -1,7 +1,7 @@
 // Command types prints the type errors of an annotated script without
 // running it, which is what a host with an editor plugin or a build step
-// would do. Annotations never change what a script does: they are erased
-// before interpretation, so this pass is purely advisory.
+// would do. The default compiler uses the same analysis as a mandatory gate;
+// this example shows how to inspect diagnostics without executing the script.
 package main
 
 import (

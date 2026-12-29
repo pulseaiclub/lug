@@ -90,12 +90,28 @@ func (s *TypeScope) isGenericPack(name string) bool {
 // nil while inferring from return statements; collected gathers those
 // returns. vararg is the type of `...` in the body.
 type fnCtx struct {
-	parent    *fnCtx
-	rets      []*Type
-	retTail   *Type
-	vararg    *Type
-	collected []*Type // one entry per return position seen while inferring
-	sawReturn bool
+	parent        *fnCtx
+	rets          []*Type
+	retTail       *Type
+	vararg        *Type
+	collected     []*Type // one entry per return position seen while inferring
+	collectedTail *Type   // element type of an inferred variadic return
+	sawReturn     bool
+}
+
+// inferredValue is one value in a Lua expression list. expr is the source
+// expression, including when the value came from an expanded call.
+type inferredValue struct {
+	typ  *Type
+	expr ast.Expr
+}
+
+// inferredPack contains the finite values of a multi-value expression and an
+// optional unbounded tail. tail is the element type, not a KVariadic wrapper.
+type inferredPack struct {
+	values []inferredValue
+	tail   *Type
+	expr   ast.Expr
 }
 
 // Checker checks one parsed file.
@@ -114,21 +130,36 @@ type Checker struct {
 	// against an expectation never re-walks (and double-reports) them
 	fieldTypes map[ast.Expr]*Type
 	funcSigs   map[*ast.FuncExpr]*Type
+	exprTypes  map[ast.Expr]*Type
+}
+
+// Info is the result of semantic analysis. ExprTypes contains the inferred
+// type for every expression visited by the checker.
+type Info struct {
+	Errors    []Error
+	ExprTypes map[ast.Expr]*Type
+}
+
+// Analyze type-checks a parsed file and preserves inferred expression types.
+// name labels the chunk in messages.
+func Analyze(file *ast.File, name string) *Info {
+	c := &Checker{
+		name:      name,
+		file:      file,
+		globals:   builtinGlobals(),
+		script:    make(map[string]*Type, 8),
+		scope:     newScope(nil),
+		tscope:    newTypeScope(nil),
+		exprTypes: make(map[ast.Expr]*Type),
+	}
+	c.stmts(file.Stmts)
+	return &Info{Errors: c.errs, ExprTypes: c.exprTypes}
 }
 
 // Check type-checks a parsed file and returns its errors, in source order.
 // name labels the chunk in messages.
 func Check(file *ast.File, name string) []Error {
-	c := &Checker{
-		name:    name,
-		file:    file,
-		globals: builtinGlobals(),
-		script:  make(map[string]*Type, 8),
-		scope:   newScope(nil),
-		tscope:  newTypeScope(nil),
-	}
-	c.stmts(file.Stmts)
-	return c.errs
+	return Analyze(file, name).Errors
 }
 
 func (c *Checker) errorf(line int, format string, args ...any) {
@@ -696,41 +727,66 @@ func (c *Checker) stmt(s ast.Stmt) {
 // inferValueList types an expression list the way the run time evaluates
 // it: every expression yields one value, except the last, which may expand
 // to several (a call, or `...`).
-func (c *Checker) inferValueList(vals []ast.Expr) []*Type {
-	var out []*Type
+func (c *Checker) inferValueList(vals []ast.Expr) inferredPack {
+	var out inferredPack
 	for i, v := range vals {
 		if i == len(vals)-1 {
-			out = append(out, c.inferMulti(v)...)
+			last := c.inferMulti(v)
+			out.values = append(out.values, last.values...)
+			out.tail, out.expr = last.tail, last.expr
 			break
 		}
-		out = append(out, c.infer(v))
+		out.values = append(out.values, inferredValue{typ: c.infer(v), expr: v})
 	}
 	return out
 }
 
 // inferMulti types an expression that may produce several values.
-func (c *Checker) inferMulti(e ast.Expr) []*Type {
+func (c *Checker) inferMulti(e ast.Expr) inferredPack {
+	pack := inferredPack{expr: e}
 	switch x := e.(type) {
 	case *ast.CallExpr:
 		fn := c.infer(x.Fn)
-		return c.callOn(fn, x.Args, x.Line)
+		pack = c.callOn(fn, x.Args, x.Line)
+		pack.expr = e
 	case *ast.MethodExpr:
 		obj := c.infer(x.Obj)
 		ft := c.indexType(obj, &ast.StringExpr{Line: x.Line, Val: x.Name}, x.Line)
 		args := make([]ast.Expr, 0, len(x.Args)+1)
 		args = append(args, x.Obj)
 		args = append(args, x.Args...)
-		return c.callOn(ft, args, x.Line)
+		pack = c.callOn(ft, args, x.Line)
+		pack.expr = e
 	case *ast.VarargExpr:
-		// the tail is unbounded: only its first value has a known type
 		if c.fn != nil && c.fn.vararg != nil {
-			if elem := variadicElem(c.fn.vararg); elem != nil {
-				return []*Type{elem}
-			}
+			pack.tail = variadicElem(c.fn.vararg)
 		}
-		return nil
+	default:
+		pack.values = []inferredValue{{typ: c.infer(e), expr: e}}
 	}
-	return []*Type{c.infer(e)}
+	if e != nil {
+		if len(pack.values) > 0 {
+			c.exprTypes[e] = pack.values[0].typ
+		} else if pack.tail != nil {
+			c.exprTypes[e] = pack.tail
+		} else {
+			c.exprTypes[e] = Any
+		}
+	}
+	for i := range pack.values {
+		pack.values[i].expr = e
+	}
+	return pack
+}
+
+func packFirst(pack inferredPack) *Type {
+	if len(pack.values) > 0 {
+		return pack.values[0].typ
+	}
+	if pack.tail != nil {
+		return pack.tail
+	}
+	return Any
 }
 
 // localStmt checks `local a, b: T = ...`, declaring each binding.
@@ -743,31 +799,31 @@ func (c *Checker) localStmt(x *ast.LocalStmt) {
 		if i < len(x.Annos) && x.Annos[i] != nil {
 			declared = c.resolve(x.Annos[i])
 		}
-		// a void call (`local x: number = f()`) stores nil: checkable even
-		// without a known type; a `...` tail simply has none
-		assigned := i < len(x.Vals)
-		hasType := i < len(vals)
-		isVararg := false
-		if assigned && !hasType {
-			_, isVararg = x.Vals[i].(*ast.VarargExpr)
-		}
-		if declared != nil && assigned && !isVararg {
-			vt := Nil // a value list that ran out stored nil
-			if hasType {
-				vt = vals[i]
+		hasType := i < len(vals.values) || vals.tail != nil && i >= len(vals.values)
+		if declared != nil {
+			switch {
+			case i < len(vals.values):
+				v := vals.values[i]
+				c.checkExprTyped(v.expr, v.typ, declared)
+			case vals.tail != nil:
+				c.requireAssignable(exprLine(vals.expr), vals.tail, declared, "return value")
+			case i < len(x.Vals):
+				// A known void call stores nil. A plain short value list
+				// leaves later locals uninitialized, as in Lua.
+				c.checkExprTyped(x.Vals[i], Nil, declared)
 			}
-			c.checkExprTyped(x.Vals[i], vt, declared)
 		}
 		cur := declared
 		if declared == nil {
-			if hasType {
-				cur = vals[i]
-			} else {
-				cur = Any // set later by assignment, or never
+			switch {
+			case i < len(vals.values):
+				cur = vals.values[i].typ
+			case vals.tail != nil:
+				cur = vals.tail
+			default:
+				cur = Any
 			}
-		} else if !assigned || !hasType {
-			// declared but not initialized, or initialized to nothing:
-			// nil until something is stored
+		} else if !hasType {
 			cur = Optional(declared)
 		}
 		c.scope.vars[name] = &Binding{Declared: declared, Cur: cur}
@@ -827,13 +883,16 @@ func (c *Checker) assignStmt(x *ast.AssignStmt) {
 	for i, t := range x.Targets {
 		var vt *Type
 		var val ast.Expr
-		if i < len(vals) {
-			vt = vals[i]
-		} else {
+		switch {
+		case i < len(vals.values):
+			vt, val = vals.values[i].typ, vals.values[i].expr
+		case vals.tail != nil:
+			vt, val = vals.tail, vals.expr
+		default:
 			vt = Nil
-		}
-		if i < len(x.Vals) {
-			val = x.Vals[i]
+			if i < len(x.Vals) {
+				val = x.Vals[i]
+			}
 		}
 		c.assignTo(t, val, vt, x.Line)
 	}
@@ -916,17 +975,20 @@ func (c *Checker) returnStmt(x *ast.ReturnStmt) {
 	vals := c.inferValueList(x.Vals)
 	if c.fn.rets == nil {
 		// inference: collect one type per position; the first return seen
-		// at a position seeds it (no phantom nil), later ones union in
-		for i, vt := range vals {
+		// at a position seeds it (no phantom nil), later ones union in.
+		for i, v := range vals.values {
 			if i < len(c.fn.collected) {
-				c.fn.collected[i] = unionOf([]*Type{c.fn.collected[i], vt})
+				c.fn.collected[i] = unionOf([]*Type{c.fn.collected[i], v.typ})
 			} else {
-				c.fn.collected = append(c.fn.collected, vt)
+				c.fn.collected = append(c.fn.collected, v.typ)
 			}
+		}
+		if vals.tail != nil {
+			c.fn.collectedTail = unionOf([]*Type{c.fn.collectedTail, vals.tail})
 		}
 		return
 	}
-	for i, vt := range vals {
+	for i, v := range vals.values {
 		var expect *Type
 		if i < len(c.fn.rets) {
 			expect = c.fn.rets[i]
@@ -936,18 +998,27 @@ func (c *Checker) returnStmt(x *ast.ReturnStmt) {
 		if expect == nil {
 			continue // extra values are truncated at run time
 		}
-		line := exprLineOf(x, i)
-		if te, ok := returnExpr(x, i).(*ast.TableExpr); ok {
-			// constructor values get the field-by-field check
-			c.checkExprTyped(te, vt, expect)
+		line := exprLine(v.expr)
+		if te, ok := v.expr.(*ast.TableExpr); ok {
+			c.checkExprTyped(te, v.typ, expect)
 			continue
 		}
-		c.requireAssignable(line, vt, expect, "return value")
+		c.requireAssignable(line, v.typ, expect, "return value")
 	}
-	for i := len(vals); i < len(c.fn.rets); i++ {
-		if !IsNilable(c.fn.rets[i]) {
-			c.errorf(x.Line, "missing return value %d: expected '%s', got nil", i+1, c.fn.rets[i].String())
+	start := len(vals.values)
+	if vals.tail != nil {
+		for i := start; i < len(c.fn.rets); i++ {
+			c.requireAssignable(exprLine(vals.expr), vals.tail, c.fn.rets[i], "return value")
 		}
+	} else {
+		for i := start; i < len(c.fn.rets); i++ {
+			if !IsNilable(c.fn.rets[i]) {
+				c.errorf(x.Line, "missing return value %d: expected '%s', got nil", i+1, c.fn.rets[i].String())
+			}
+		}
+	}
+	if vals.tail != nil && c.fn.retTail != nil {
+		c.requireAssignable(exprLine(vals.expr), vals.tail, variadicElem(c.fn.retTail), "return value")
 	}
 }
 
@@ -1050,6 +1121,9 @@ func (c *Checker) funcBodyOf(head *Type, body *ast.Block, line int) *Type {
 		copy(rets, ctx.collected)
 		fn2 := *fn
 		fn2.Rets = rets
+		if ctx.collectedTail != nil {
+			fn2.RetTail = Variadic(ctx.collectedTail)
+		}
 		return &Type{Kind: KFunction, Fn: &fn2}
 	}
 	if !ctx.sawReturn {
@@ -1067,8 +1141,18 @@ func (c *Checker) funcBodyOf(head *Type, body *ast.Block, line int) *Type {
 // Expressions.
 // ---------------------------------------------------------------------------
 
-// infer computes the type of an expression.
+// infer computes and records the type of an expression.
 func (c *Checker) infer(e ast.Expr) *Type {
+	t := c.inferRaw(e)
+	if e != nil {
+		c.exprTypes[e] = t
+	}
+	return t
+}
+
+// inferRaw computes the type of an expression. Calls through c.infer are
+// intentionally retained so nested expressions are recorded as well.
+func (c *Checker) inferRaw(e ast.Expr) *Type {
 	switch x := e.(type) {
 	case *ast.NilExpr:
 		return Nil
@@ -1106,22 +1190,14 @@ func (c *Checker) infer(e ast.Expr) *Type {
 		return c.indexType(obj, x.Key, x.Line)
 	case *ast.CallExpr:
 		fn := c.infer(x.Fn)
-		rets := c.callOn(fn, x.Args, x.Line)
-		if len(rets) == 0 {
-			return Any
-		}
-		return rets[0]
+		return packFirst(c.callOn(fn, x.Args, x.Line))
 	case *ast.MethodExpr:
 		obj := c.infer(x.Obj)
 		ft := c.indexType(obj, &ast.StringExpr{Line: x.Line, Val: x.Name}, x.Line)
 		args := make([]ast.Expr, 0, len(x.Args)+1)
 		args = append(args, x.Obj) // self
 		args = append(args, x.Args...)
-		rets := c.callOn(ft, args, x.Line)
-		if len(rets) == 0 {
-			return Any
-		}
-		return rets[0]
+		return packFirst(c.callOn(ft, args, x.Line))
 	case *ast.FuncExpr:
 		if sig, ok := c.funcSigs[x]; ok {
 			return sig
@@ -1152,7 +1228,9 @@ func (c *Checker) inferShallow(e ast.Expr) *Type {
 		if len(fn.Rets) == 0 && fn.RetTail == nil {
 			fn.Rets = []*Type{Any}
 		}
-		return &Type{Kind: KFunction, Fn: &fn}
+		t := &Type{Kind: KFunction, Fn: &fn}
+		c.exprTypes[e] = t
+		return t
 	}
 	return c.infer(e)
 }
@@ -1329,21 +1407,16 @@ func (c *Checker) indexType(obj *Type, key ast.Expr, line int) *Type {
 	return Any
 }
 
-// callOn checks a call against a callee type and returns its return types.
-// Every argument is inferred exactly once, so nested calls are not walked
-// twice.
-func (c *Checker) callOn(ft *Type, args []ast.Expr, line int) []*Type {
+// callOn checks a call against a callee type and returns its multi-value pack.
+func (c *Checker) callOn(ft *Type, args []ast.Expr, line int) inferredPack {
 	ft = ft.Deref()
 	if ft.Kind != KFunction || ft.Fn == nil {
-		// any, unions without a function part, tables that may carry __call
 		if ft.Kind == KUnion {
 			for _, p := range ft.Parts {
 				if pd := p.Deref(); pd.Kind == KFunction && pd.Fn != nil {
 					return c.callOn(pd, args, line)
 				}
 			}
-			// no callable option: a nil in the union stays gradual (the
-			// guarded-call idiom), anything else is a definite error
 			hasNil := false
 			for _, p := range ft.Parts {
 				if p.Deref().Kind == KNil {
@@ -1355,7 +1428,6 @@ func (c *Checker) callOn(ft *Type, args []ast.Expr, line int) []*Type {
 				c.errorf(line, "attempt to call a value of type '%s'", ft.String())
 			}
 		} else {
-			// tables may carry __call; only definite non-callables error
 			switch ft.Kind {
 			case KNil, KNumber, KString, KBoolean, KThread, KStrSingleton, KBoolSingleton:
 				c.errorf(line, "attempt to call a value of type '%s'", ft.String())
@@ -1364,26 +1436,30 @@ func (c *Checker) callOn(ft *Type, args []ast.Expr, line int) []*Type {
 		for _, a := range args {
 			c.infer(a)
 		}
-		return nil
+		if IsAny(ft) || ft.Kind == KUnknown {
+			return inferredPack{tail: Any}
+		}
+		return inferredPack{}
 	}
 	f := ft.Fn
-	// Instantiate generic parameters from the arguments (a miniature
-	// unification frame): each argument fixes what it can.
-	argTypes := make([]*Type, len(args))
+	argPack := c.inferCallArgs(args, f)
+	argTypes := make([]*Type, len(argPack.values))
+	argExprs := make([]ast.Expr, len(argPack.values))
+	for i, v := range argPack.values {
+		argTypes[i], argExprs[i] = v.typ, v.expr
+	}
+	if argPack.tail != nil {
+		// A variadic argument tail is compatible with the callee's tail only.
+		// Fixed slots remain checked against the finite prefix.
+		argTypes = append(argTypes, argPack.tail)
+		argExprs = append(argExprs, argPack.expr)
+	}
 	binds := map[string]*Type{}
-	for i, a := range args {
-		// an argument slot typed any receives opaque function literals:
-		// pcall-style callbacks do risky things on purpose and are caught
-		// at run time, so their bodies stay unchecked
-		if i < len(f.Params) && !IsAny(f.Params[i].Type) {
-			argTypes[i] = c.infer(a)
-		} else {
-			argTypes[i] = c.inferShallow(a)
-		}
+	for i, at := range argTypes {
 		if i < len(f.Params) {
-			c.bindGeneric(binds, f.Params[i].Type, argTypes[i])
+			c.bindGeneric(binds, f.Params[i].Type, at)
 		} else if elem := variadicElem(f.Vararg); elem != nil {
-			c.bindGeneric(binds, elem, argTypes[i])
+			c.bindGeneric(binds, elem, at)
 		}
 	}
 	params, vararg := f.Params, f.Vararg
@@ -1396,7 +1472,7 @@ func (c *Checker) callOn(ft *Type, args []ast.Expr, line int) []*Type {
 			vararg = substGeneric(f.Vararg, binds)
 		}
 	}
-	for i, a := range args {
+	for i, at := range argTypes {
 		var pt *Type
 		if i < len(params) {
 			pt = params[i].Type
@@ -1405,24 +1481,58 @@ func (c *Checker) callOn(ft *Type, args []ast.Expr, line int) []*Type {
 		}
 		if pt == nil {
 			if i >= len(params) {
-				c.errorf(exprLine(a), "expected at most %d argument%s, got %d", len(params), plural(len(params)), len(args))
+				c.errorf(exprLine(argExprs[i]), "expected at most %d argument%s, got %d", len(params), plural(len(params)), len(argTypes))
 				break
 			}
-			continue // the argument was already inferred
+			continue
 		}
-		c.checkExprTyped(a, argTypes[i], pt)
+		c.checkExprTyped(argExprs[i], at, pt)
 	}
-	// missing arguments: nil fills them, as at run time
-	for i := len(args); i < len(params); i++ {
+	for i := len(argTypes); i < len(params); i++ {
 		if !IsNilable(params[i].Type) {
 			c.errorf(line, "argument '%s' is missing: expected '%s', got nil", params[i].Name, params[i].Type.String())
 		}
 	}
-	rets := make([]*Type, len(f.Rets))
-	for i, r := range f.Rets {
-		rets[i] = substGeneric(r, binds)
+	out := inferredPack{}
+	for _, r := range f.Rets {
+		out.values = append(out.values, inferredValue{typ: substGeneric(r, binds)})
 	}
-	return rets
+	if f.RetTail != nil {
+		tail := substGeneric(f.RetTail, binds)
+		tail = tail.Deref()
+		if tail.Kind == KPackLit {
+			for _, elem := range tail.Elems {
+				out.values = append(out.values, inferredValue{typ: elem})
+			}
+		} else {
+			out.tail = substGeneric(variadicElem(tail), binds)
+		}
+	}
+	return out
+}
+
+func (c *Checker) inferCallArgs(args []ast.Expr, f *Func) inferredPack {
+	var out inferredPack
+	for i, a := range args {
+		if i == len(args)-1 {
+			if _, ok := a.(*ast.FuncExpr); ok {
+				out.values = append(out.values, inferredValue{typ: c.inferShallow(a), expr: a})
+			} else {
+				last := c.inferMulti(a)
+				out.values = append(out.values, last.values...)
+				out.tail, out.expr = last.tail, last.expr
+			}
+			break
+		}
+		var typ *Type
+		if _, ok := a.(*ast.FuncExpr); ok && i < len(f.Params) && IsAny(f.Params[i].Type) {
+			typ = c.inferShallow(a)
+		} else {
+			typ = c.infer(a)
+		}
+		out.values = append(out.values, inferredValue{typ: typ, expr: a})
+	}
+	return out
 }
 
 // tableType infers a table constructor's type, caching each field's type so

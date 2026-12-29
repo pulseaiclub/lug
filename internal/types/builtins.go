@@ -57,6 +57,9 @@ func builtinGlobals() map[string]*Type {
 		prop("match", sigt([]Param{p(String), p(String), p(opt(Number))}, nil, vari(Any))),
 		prop("gmatch", sig([]Param{p(String), p(String)}, sigt(nil, nil, vari(String)))),
 		prop("gsub", sig([]Param{p(String), p(String), p(Any), p(opt(Number))}, String, Number)),
+		prop("pack", sigv([]Param{p(String)}, vari(Any), String)),
+		prop("unpack", sigt([]Param{p(String), p(String), p(opt(Number))}, nil, vari(Any))),
+		prop("packsize", sig([]Param{p(String)}, Number)),
 	)
 	tableLib := lib(
 		// insert takes (t, v) or (t, pos, v); the slots stay any so both
@@ -110,12 +113,12 @@ func builtinGlobals() map[string]*Type {
 	osLib := lib(
 		prop("time", sigv(nil, vari(Any), Number)),
 		prop("clock", sig(nil, Number)),
-		prop("date", sig([]Param{p(opt(String)), p(opt(Number))}, String)),
+		prop("date", sig([]Param{p(opt(String)), p(opt(Number))}, Any)),
 		prop("difftime", sig([]Param{p(Number), p(opt(Number))}, Number)),
 		prop("getenv", sig([]Param{p(String)}, opt(String))),
-		prop("exit", sig([]Param{p(opt(Number)), p(opt(Boolean))})),
-		prop("remove", sig([]Param{p(String)})),
-		prop("rename", sig([]Param{p(String), p(String)})),
+		prop("exit", sig([]Param{p(opt(Union(Number, Boolean))), p(opt(Boolean))})),
+		prop("remove", sig([]Param{p(String)}, opt(Boolean), opt(String))),
+		prop("rename", sig([]Param{p(String), p(String)}, opt(Boolean), opt(String))),
 		prop("tmpname", sig(nil, String)),
 	)
 	jsonLib := lib(

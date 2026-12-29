@@ -64,6 +64,15 @@ func TestOSExit(t *testing.T) {
 	}
 }
 
+func TestOSGetenvEmptyValue(t *testing.T) {
+	t.Setenv("LUG_TEST_EMPTY_ENV", "")
+	e := NewWithLibraries(installOS)
+	got := libStdCall(t, e, "os", "getenv", String("LUG_TEST_EMPTY_ENV"))
+	if !got.IsString() || got.Str() != "" {
+		t.Fatalf("os.getenv(empty variable) = %s, want empty string", ToString(got))
+	}
+}
+
 func TestOSRemoveRename(t *testing.T) {
 	e := NewWithLibraries(installOS)
 	dir := t.TempDir()

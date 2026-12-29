@@ -4,6 +4,7 @@ package lug_test
 // unannotated code produces no errors.
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -37,19 +38,61 @@ func TestCheckStringParseError(t *testing.T) {
 }
 
 func TestScriptTypeCheck(t *testing.T) {
-	s, err := lug.Compile(`local n: number = "not one"`, "typed.lua")
-	if err != nil {
-		t.Fatalf("Compile: %v", err)
+	_, err := lug.Compile(`local n: number = "not one"`, "typed.lua")
+	var typedErr *lug.TypedCompileError
+	if !errors.As(err, &typedErr) {
+		t.Fatalf("error = %v, want TypedCompileError", err)
 	}
-	errs := s.TypeCheck()
-	if len(errs) != 1 {
-		t.Fatalf("expected 1 type error, got %v", errs)
+	if len(typedErr.Errors) != 1 {
+		t.Fatalf("expected 1 type error, got %v", typedErr.Errors)
 	}
 
-	// A script with type errors still runs: checking is advisory.
-	env := lug.New()
-	if _, runErr := s.Run(env); runErr != nil {
-		t.Fatalf("annotated script must run unchanged: %v", runErr)
+	// CheckString remains independent from strict compilation and reports the
+	// diagnostics without constructing an executable Script.
+	errs, checkErr := lug.CheckString(`local n: number = "not one"`, "typed.lua")
+	if checkErr != nil || len(errs) != 1 {
+		t.Fatalf("CheckString = %v, %v; want one type error", errs, checkErr)
+	}
+
+	// The explicit compatibility route still provides the unchecked AST oracle.
+	s, err := lug.CompileUnchecked(`local n: number = "not one"`, "typed.lua")
+	if err != nil {
+		t.Fatalf("CompileUnchecked: %v", err)
+	}
+	if _, runErr := s.Run(lug.New()); runErr != nil {
+		t.Fatalf("unchecked script must run: %v", runErr)
+	}
+}
+
+func TestTypedCompileErrorFormatsAllDiagnostics(t *testing.T) {
+	_, err := lug.Compile(`
+		local first: number = "wrong"
+		local second: string = 42
+	`, "multi-error.lua")
+	var typedErr *lug.TypedCompileError
+	if !errors.As(err, &typedErr) {
+		t.Fatalf("error = %v, want TypedCompileError", err)
+	}
+	if len(typedErr.Errors) != 2 {
+		t.Fatalf("expected 2 type errors, got %v", typedErr.Errors)
+	}
+	want := "lug: typed compilation failed: " + typedErr.Errors[0].Error() + "; " + typedErr.Errors[1].Error()
+	if got := typedErr.Error(); got != want {
+		t.Fatalf("TypedCompileError.Error() = %q, want %q", got, want)
+	}
+	if first, second := typedErr.Errors[0].Line, typedErr.Errors[1].Line; first >= second {
+		t.Fatalf("diagnostics are not in source order: %v", typedErr.Errors)
+	}
+}
+
+func TestStrictCompileBuiltinSignatures(t *testing.T) {
+	if _, err := lug.Compile(`
+		local packed = string.pack(">I2s1", 42, "lug")
+		local value, name, position = string.unpack(">I2s1", packed)
+		assert(os.rename("from", "to"))
+		assert(os.remove("file"))
+	`, "builtin-signatures.lua"); err != nil {
+		t.Fatalf("strict compile rejected runtime-valid builtins: %v", err)
 	}
 }
 

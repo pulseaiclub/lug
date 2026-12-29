@@ -1,5 +1,7 @@
-// Package interp runs Lua scripts by walking the AST. It is the only execution
-// path in lug: a compiled script is an ordinary lg.Fn, so it takes (env, args)
+// Package interp runs Lua scripts by walking the AST. It is an explicit
+// unchecked oracle used by internal tests and compatibility callers; the public
+// default path executes compiled IR in the VM.
+// A compiled script is an ordinary lg.Fn, so it takes (env, args)
 // and returns values, which makes interpreted functions interchangeable with Go
 // functions, pcall, coroutines, metatables, Bind and Expose.
 //
