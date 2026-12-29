@@ -25,7 +25,7 @@ func installTime(e *Env) {
 		if Arg(args, 0).IsNil() {
 			sec = 0
 		} else {
-			sec = checkNum("sleep", args, 0)
+			sec = mathNum("sleep", args, 0)
 			if math.IsNaN(sec) || math.IsInf(sec, 0) || sec < 0 {
 				Errorf("bad argument #1 to 'sleep' (time out of range)")
 			}

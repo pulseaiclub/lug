@@ -6,10 +6,9 @@ import (
 	"context"
 	"errors"
 	"io"
-	"maps"
 	"mime"
 	"net/http"
-	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -319,7 +318,11 @@ func statusText(status string) string {
 // are the same entry. Repeated headers are joined with ", ".
 func responseHeaders(h http.Header) *Table {
 	t := NewTable()
-	names := slices.Sorted(maps.Keys(h))
+	names := make([]string, 0, len(h))
+	for name := range h {
+		names = append(names, name)
+	}
+	sort.Strings(names)
 	for _, name := range names {
 		t.Set(String(strings.ToLower(name)), String(strings.Join(h[name], ", ")))
 	}

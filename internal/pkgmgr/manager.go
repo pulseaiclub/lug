@@ -3,11 +3,10 @@ package pkgmgr
 import (
 	"context"
 	"fmt"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -213,8 +212,10 @@ func (m *Manager) Remove(ctx context.Context, name string) ([]string, error) {
 	}
 	if !entry.Entrypoint {
 		for _, other := range lock.Dependencies {
-			if slices.Contains(other.Dependencies, entry.Name) {
-				return nil, fmt.Errorf("cannot remove %q: it is a dependency of %s; remove that package instead", name, other.Name)
+			for _, dep := range other.Dependencies {
+				if dep == entry.Name {
+					return nil, fmt.Errorf("cannot remove %q: it is a dependency of %s; remove that package instead", name, other.Name)
+				}
 			}
 		}
 	}
@@ -240,7 +241,7 @@ func (m *Manager) Remove(ctx context.Context, name string) ([]string, error) {
 		return nil, err
 	}
 	all := append([]string{entry.Name}, removed...)
-	slices.Sort(all)
+	sort.Strings(all)
 	return all, nil
 }
 
@@ -252,7 +253,11 @@ func (m *Manager) List() ([]LockedPackage, error) {
 	if err != nil {
 		return nil, err
 	}
-	names := slices.Sorted(maps.Keys(lock.Dependencies))
+	names := make([]string, 0, len(lock.Dependencies))
+	for name := range lock.Dependencies {
+		names = append(names, name)
+	}
+	sort.Strings(names)
 	list := make([]LockedPackage, 0, len(names))
 	for _, name := range names {
 		list = append(list, *lock.Dependencies[name])

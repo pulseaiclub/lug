@@ -10,6 +10,32 @@ import (
 // coroutines), so math.randomseed can replace it wholesale.
 var mathRand = rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))
 
+// mathNum coerces args[i] to a float64 for the math library. Numbers and
+// numeric strings are accepted; anything else raises the standard
+// "bad argument" error.
+func mathNum(name string, args []Value, i int) float64 {
+	v := Arg(args, i)
+	if f, ok := ToNumber(v); ok {
+		return f
+	}
+	Errorf("bad argument #%d to '%s' (number expected, got %s)", i+1, name, v.Type())
+	return 0
+}
+
+// mathInt is mathNum for arguments that must be integers (random,
+// randomseed), following Lua's luaL_checkinteger.
+func mathInt(name string, args []Value, i int) int64 {
+	v := Arg(args, i)
+	if n, ok := toInt64(v); ok {
+		return n
+	}
+	if _, ok := ToNumber(v); ok {
+		Errorf("bad argument #%d to '%s' (number has no integer representation)", i+1, name)
+	}
+	Errorf("bad argument #%d to '%s' (number expected, got %s)", i+1, name, v.Type())
+	return 0
+}
+
 // mathRandInt returns a uniform integer in [lo, hi] (lo <= hi).
 func mathRandInt(lo, hi int64) int64 {
 	span := uint64(hi) - uint64(lo) + 1 // number of integers; 0 means the full 2^64 range
@@ -29,7 +55,7 @@ func installMath(e *Env) {
 
 	unary := func(name string, f func(float64) float64) {
 		reg(name, func(env *Env, args []Value) []Value {
-			return []Value{Number(f(checkNum(name, args, 0)))}
+			return []Value{Number(f(mathNum(name, args, 0)))}
 		})
 	}
 	unary("abs", math.Abs)
@@ -45,30 +71,30 @@ func installMath(e *Env) {
 
 	binary := func(name string, f func(x, y float64) float64) {
 		reg(name, func(env *Env, args []Value) []Value {
-			return []Value{Number(f(checkNum(name, args, 0), checkNum(name, args, 1)))}
+			return []Value{Number(f(mathNum(name, args, 0), mathNum(name, args, 1)))}
 		})
 	}
 	binary("fmod", math.Mod) // C fmod
 	binary("pow", math.Pow)  // kept for Lua 5.1 compatibility
 
 	reg("atan", func(env *Env, args []Value) []Value {
-		y := checkNum("atan", args, 0)
+		y := mathNum("atan", args, 0)
 		if x := Arg(args, 1); !x.IsNil() {
-			return []Value{Number(math.Atan2(y, checkNum("atan", args, 1)))}
+			return []Value{Number(math.Atan2(y, mathNum("atan", args, 1)))}
 		}
 		return []Value{Number(math.Atan(y))}
 	})
 
 	reg("log", func(env *Env, args []Value) []Value {
-		x := checkNum("log", args, 0)
+		x := mathNum("log", args, 0)
 		if base := Arg(args, 1); !base.IsNil() {
-			return []Value{Number(math.Log(x) / math.Log(checkNum("log", args, 1)))}
+			return []Value{Number(math.Log(x) / math.Log(mathNum("log", args, 1)))}
 		}
 		return []Value{Number(math.Log(x))}
 	})
 
 	reg("modf", func(env *Env, args []Value) []Value {
-		ip, fp := math.Modf(checkNum("modf", args, 0))
+		ip, fp := math.Modf(mathNum("modf", args, 0))
 		return []Value{Number(ip), Number(fp)}
 	})
 
@@ -77,9 +103,9 @@ func installMath(e *Env) {
 			if len(args) == 0 {
 				Errorf("bad argument #1 to '%s' (value expected)", name)
 			}
-			best := checkNum(name, args, 0)
+			best := mathNum(name, args, 0)
 			for i := 1; i < len(args); i++ {
-				if v := checkNum(name, args, i); better(v, best) {
+				if v := mathNum(name, args, i); better(v, best) {
 					best = v
 				}
 			}
@@ -94,13 +120,13 @@ func installMath(e *Env) {
 		case 0:
 			return []Value{Number(mathRand.Float64())}
 		case 1:
-			hi := checkInt("random", args, 0)
+			hi := mathInt("random", args, 0)
 			if hi < 1 {
 				Errorf("bad argument #1 to 'random' (interval is empty)")
 			}
 			return []Value{Number(float64(mathRandInt(1, hi)))}
 		case 2:
-			lo, hi := checkInt("random", args, 0), checkInt("random", args, 1)
+			lo, hi := mathInt("random", args, 0), mathInt("random", args, 1)
 			if lo > hi {
 				Errorf("bad argument #2 to 'random' (interval is empty)")
 			}
@@ -116,9 +142,9 @@ func installMath(e *Env) {
 		if Arg(args, 0).IsNil() {
 			s1, s2 = rand.Uint64(), rand.Uint64()
 		} else {
-			s1 = uint64(checkInt("randomseed", args, 0))
+			s1 = uint64(mathInt("randomseed", args, 0))
 			if !Arg(args, 1).IsNil() {
-				s2 = uint64(checkInt("randomseed", args, 1))
+				s2 = uint64(mathInt("randomseed", args, 1))
 			}
 		}
 		mathRand = rand.New(rand.NewPCG(s1, s2))

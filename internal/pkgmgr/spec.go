@@ -3,7 +3,7 @@ package pkgmgr
 import (
 	"fmt"
 	"path/filepath"
-	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -631,8 +631,8 @@ func tableDeps(table *luaTable, field string) ([]Req, []SourceDep, error) {
 			sourceDeps = append(sourceDeps, dep)
 		}
 	}
-	slices.SortFunc(deps, func(a, b Req) int { return strings.Compare(a.Name, b.Name) })
-	slices.SortFunc(sourceDeps, func(a, b SourceDep) int { return strings.Compare(a.Name, b.Name) })
+	sort.Slice(deps, func(i, j int) bool { return deps[i].Name < deps[j].Name })
+	sort.Slice(sourceDeps, func(i, j int) bool { return sourceDeps[i].Name < sourceDeps[j].Name })
 	return deps, sourceDeps, nil
 }
 

@@ -1,7 +1,7 @@
 package runtime
 
 import (
-	"slices"
+	"sort"
 	"strings"
 )
 
@@ -16,6 +16,20 @@ func tableArg(name string, args []Value, i int) *Table {
 	return nil
 }
 
+// tableArgInt coerces args[i] to an integer (Lua's luaL_checkinteger: an
+// integral float, or a string convertible to one).
+func tableArgInt(name string, args []Value, i int) int64 {
+	v := Arg(args, i)
+	if n, ok := toInt64(v); ok {
+		return n
+	}
+	if _, ok := ToNumber(v); ok {
+		Errorf("bad argument #%d to '%s' (number has no integer representation)", i+1, name)
+	}
+	Errorf("bad argument #%d to '%s' (number expected, got %s)", i+1, name, v.Type())
+	return 0
+}
+
 // installTable registers the "table" library and the Lua 5.1 global unpack.
 func installTable(e *Env) {
 	tbl := NewTable()
@@ -28,7 +42,7 @@ func installTable(e *Env) {
 		case 2: // insert(t, v): append
 			t.Set(Number(float64(n+1)), args[1])
 		case 3: // insert(t, pos, v): shift up, then place
-			pos := checkInt("insert", args, 1)
+			pos := tableArgInt("insert", args, 1)
 			if pos < 1 || pos > n+1 {
 				Errorf("bad argument #2 to 'insert' (position out of bounds)")
 			}
@@ -47,7 +61,7 @@ func installTable(e *Env) {
 		n := int64(t.Len())
 		pos := n
 		if !Arg(args, 1).IsNil() {
-			pos = checkInt("remove", args, 1)
+			pos = tableArgInt("remove", args, 1)
 		}
 		// A given position is validated unless it is the default one (Lua
 		// leaves an empty table's remove() alone). Len()+1 removes nothing.
@@ -77,11 +91,11 @@ func installTable(e *Env) {
 		}
 		i := int64(1)
 		if !Arg(args, 2).IsNil() {
-			i = checkInt("concat", args, 2)
+			i = tableArgInt("concat", args, 2)
 		}
 		j := int64(t.Len())
 		if !Arg(args, 3).IsNil() {
-			j = checkInt("concat", args, 3)
+			j = tableArgInt("concat", args, 3)
 		}
 		tv := TableVal(t)
 		var b strings.Builder
@@ -107,11 +121,11 @@ func installTable(e *Env) {
 		n := int64(t.Len())
 		i := int64(1)
 		if !Arg(args, 1).IsNil() {
-			i = checkInt("unpack", args, 1)
+			i = tableArgInt("unpack", args, 1)
 		}
 		j := n
 		if !Arg(args, 2).IsNil() {
-			j = checkInt("unpack", args, 2)
+			j = tableArgInt("unpack", args, 2)
 		}
 		if j < i {
 			return nil
@@ -153,24 +167,11 @@ func installTable(e *Env) {
 		for i := range items {
 			items[i] = t.Get(Number(float64(i + 1)))
 		}
-		// A 3-way comparison from Lua's less-than predicate: the comparator
-		// (or the __lt handler) may run up to twice per pair, which Lua code
-		// with a side-effecting comparator can observe. Order, stability and
-		// errors are unaffected.
-		less := func(a, b Value) bool {
+		sort.SliceStable(items, func(x, y int) bool {
 			if comp.IsNil() {
-				return LT(env, a, b)
+				return LT(env, items[x], items[y])
 			}
-			return Call1(env, comp, []Value{a, b}).Truth()
-		}
-		slices.SortStableFunc(items, func(a, b Value) int {
-			if less(a, b) {
-				return -1
-			}
-			if less(b, a) {
-				return 1
-			}
-			return 0
+			return Call1(env, comp, []Value{items[x], items[y]}).Truth()
 		})
 		for i, v := range items {
 			t.Set(Number(float64(i+1)), v)

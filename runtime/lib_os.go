@@ -11,14 +11,38 @@ import (
 // osStart is the process-start proxy used by os.clock.
 var osStart = time.Now()
 
+// osNum coerces args[i] to a float64 (numbers and numeric strings).
+func osNum(name string, args []Value, i int) float64 {
+	v := Arg(args, i)
+	if f, ok := ToNumber(v); ok {
+		return f
+	}
+	Errorf("bad argument #%d to '%s' (number expected, got %s)", i+1, name, v.Type())
+	return 0
+}
+
 // osInt coerces args[i] to an integer number of seconds (a time_t),
 // truncating like C's cast and rejecting values outside int64.
 func osInt(name string, args []Value, i int) int64 {
-	f := checkNum(name, args, i)
+	f := osNum(name, args, i)
 	if math.IsNaN(f) || f < math.MinInt64 || f >= math.MaxInt64 {
 		Errorf("bad argument #%d to '%s' (number has no integer representation)", i+1, name)
 	}
 	return int64(f)
+}
+
+// osStr coerces args[i] to a string (Lua's luaL_checkstring also accepts
+// numbers).
+func osStr(name string, args []Value, i int) string {
+	v := Arg(args, i)
+	switch {
+	case v.IsString():
+		return v.Str()
+	case v.IsNumber():
+		return NumToStr(v.Num())
+	}
+	Errorf("bad argument #%d to '%s' (string expected, got %s)", i+1, name, v.Type())
+	return ""
 }
 
 // osDateTable builds the table returned by os.date("*t").
@@ -159,7 +183,7 @@ func installOS(e *Env) {
 	reg("date", func(env *Env, args []Value) []Value {
 		format := "%c" // default: the C-locale ctime string ("Mon Jan _2 15:04:05 2006")
 		if !Arg(args, 0).IsNil() {
-			format = checkStr("date", args, 0)
+			format = osStr("date", args, 0)
 		}
 		loc := time.Local
 		if strings.HasPrefix(format, "!") { // "!" forces UTC
@@ -178,14 +202,14 @@ func installOS(e *Env) {
 	})
 
 	reg("getenv", func(env *Env, args []Value) []Value {
-		if v, ok := os.LookupEnv(checkStr("getenv", args, 0)); ok && v != "" {
+		if v, ok := os.LookupEnv(osStr("getenv", args, 0)); ok && v != "" {
 			return []Value{String(v)}
 		}
 		return []Value{Nil}
 	})
 
 	reg("difftime", func(env *Env, args []Value) []Value {
-		return []Value{Number(checkNum("difftime", args, 0) - checkNum("difftime", args, 1))}
+		return []Value{Number(osNum("difftime", args, 0) - osNum("difftime", args, 1))}
 	})
 
 	reg("exit", func(env *Env, args []Value) []Value {
@@ -214,15 +238,15 @@ func installOS(e *Env) {
 	})
 
 	reg("remove", func(_ *Env, args []Value) []Value {
-		if err := os.Remove(checkStr("remove", args, 0)); err != nil {
+		if err := os.Remove(osStr("remove", args, 0)); err != nil {
 			return []Value{Nil, String(err.Error())}
 		}
 		return []Value{True}
 	})
 
 	reg("rename", func(_ *Env, args []Value) []Value {
-		from := checkStr("rename", args, 0)
-		to := checkStr("rename", args, 1)
+		from := osStr("rename", args, 0)
+		to := osStr("rename", args, 1)
 		if err := os.Rename(from, to); err != nil {
 			return []Value{Nil, String(err.Error())}
 		}

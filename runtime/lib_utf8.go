@@ -137,20 +137,33 @@ func utf8Decode(s string, i int, lax bool) (cp uint32, size int, ok bool) {
 	return cp, size, true
 }
 
-// utf8OptInt coerces args[i] like checkInt, returning def when the argument
+// utf8Int coerces args[i] to an integer with Lua's checkinteger errors.
+func utf8Int(name string, args []Value, i int) int64 {
+	v := Arg(args, i)
+	if n, ok := toInt64(v); ok {
+		return n
+	}
+	if _, num := ToNumber(v); num {
+		Errorf("bad argument #%d to '%s' (number has no integer representation)", i+1, name)
+	}
+	Errorf("bad argument #%d to '%s' (number expected, got %s)", i+1, name, v.Type())
+	return 0
+}
+
+// utf8OptInt coerces args[i] like utf8Int, returning def when the argument
 // is absent or nil (luaL_optinteger).
 func utf8OptInt(name string, args []Value, i int, def int64) int64 {
 	if Arg(args, i).IsNil() {
 		return def
 	}
-	return checkInt(name, args, i)
+	return utf8Int(name, args, i)
 }
 
 // utf8Codepoint returns one number per codepoint of the characters starting
 // at byte positions i..j (defaults 1 and i). Invalid sequences raise an
 // error unless lax.
 func utf8Codepoint(env *Env, args []Value) []Value {
-	s := checkStr("codepoint", args, 0)
+	s := osStr("codepoint", args, 0)
 	i := utf8OptInt("codepoint", args, 1, 1)
 	j := utf8OptInt("codepoint", args, 2, i)
 	lax := Arg(args, 3).Truth()
@@ -176,7 +189,7 @@ func utf8Codepoint(env *Env, args []Value) []Value {
 // and len(s)); on the first invalid sequence it returns nil plus the
 // position where that sequence starts.
 func utf8Len(env *Env, args []Value) []Value {
-	s := checkStr("len", args, 0)
+	s := osStr("len", args, 0)
 	i := utf8OptInt("len", args, 1, 1)
 	j := utf8OptInt("len", args, 2, int64(len(s)))
 	lax := Arg(args, 3).Truth()
@@ -203,14 +216,14 @@ func utf8Len(env *Env, args []Value) []Value {
 // to len(s)+1 for n < 0. n = 0 reports the start of the character that
 // contains byte i. Absent characters yield nil.
 func utf8Offset(env *Env, args []Value) []Value {
-	s := checkStr("offset", args, 0)
-	n := checkInt("offset", args, 1)
+	s := osStr("offset", args, 0)
+	n := utf8Int("offset", args, 1)
 	i := int64(1)
 	if n < 0 {
 		i = int64(len(s)) + 1
 	}
 	if !Arg(args, 2).IsNil() {
-		i = checkInt("offset", args, 2)
+		i = utf8Int("offset", args, 2)
 	}
 	lenS := int64(len(s))
 	if i < 1 || i > lenS+1 {

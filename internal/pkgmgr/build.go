@@ -4,10 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
+	"sort"
 	"strings"
 )
 
@@ -228,7 +227,11 @@ func installModules(tree, src, name string, explicit map[string]string) error {
 	if wrapper := singleSubdir(tree); wrapper != "" {
 		candidates = append(candidates, wrapper)
 	}
-	modules := slices.Sorted(maps.Keys(explicit))
+	modules := make([]string, 0, len(explicit))
+	for module := range explicit {
+		modules = append(modules, module)
+	}
+	sort.Strings(modules)
 	for _, module := range modules {
 		if !validModuleName(module) {
 			return fmt.Errorf("package %s declares a module with a bad name %q", name, module)

@@ -12,12 +12,12 @@ func installHex(e *Env) {
 	reg := func(name string, fn Fn) { lib.Set(String(name), NewClosure(fn, "hex."+name)) }
 
 	reg("encode", func(env *Env, args []Value) []Value {
-		in := checkStr("hex.encode", args, 0)
+		in := osStr("hex.encode", args, 0)
 		return []Value{String(hex.EncodeToString([]byte(in)))}
 	})
 
 	reg("decode", func(env *Env, args []Value) []Value {
-		in := checkStr("hex.decode", args, 0)
+		in := osStr("hex.decode", args, 0)
 		out, err := hex.DecodeString(in)
 		if err != nil {
 			var bad hex.InvalidByteError

@@ -19,7 +19,7 @@ func installCrypto(e *Env) {
 
 	digest := func(hash func() hash.Hash, name string) {
 		reg(name, func(env *Env, args []Value) []Value {
-			in := checkStr("crypto."+name, args, 0)
+			in := osStr("crypto."+name, args, 0)
 			h := hash()
 			h.Write([]byte(in))
 			return []Value{String(hex.EncodeToString(h.Sum(nil)))}
@@ -27,8 +27,8 @@ func installCrypto(e *Env) {
 	}
 	mac := func(hash func() hash.Hash, name string) {
 		reg(name, func(env *Env, args []Value) []Value {
-			key := []byte(checkStr("crypto."+name, args, 0))
-			msg := []byte(checkStr("crypto."+name, args, 1))
+			key := []byte(osStr("crypto."+name, args, 0))
+			msg := []byte(osStr("crypto."+name, args, 1))
 			h := hmac.New(hash, key)
 			h.Write(msg)
 			return []Value{String(hex.EncodeToString(h.Sum(nil)))}
@@ -43,7 +43,7 @@ func installCrypto(e *Env) {
 	mac(sha256.New, "hmac_sha256")
 
 	reg("random_bytes", func(env *Env, args []Value) []Value {
-		n := checkNum("random_bytes", args, 0)
+		n := osNum("random_bytes", args, 0)
 		if n != math.Trunc(n) || n < 1 || n > 1<<20 {
 			Errorf("bad argument #1 to 'random_bytes' (size out of range)")
 		}

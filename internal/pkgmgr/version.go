@@ -7,7 +7,7 @@ package pkgmgr
 
 import (
 	"fmt"
-	"slices"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -206,7 +206,7 @@ func (c Constraint) Matches(v Version) bool {
 	// >= 2.1.0, < 2.2.0).
 	if c.Op == "~>" {
 		bumped := c.Ver
-		bumped.Segs = slices.Clone(bumped.Segs) // Ver.Segs is shared
+		bumped.Segs = append([]seg(nil), bumped.Segs...) // Ver.Segs is shared
 		last := len(bumped.Segs) - 1
 		if last > 0 {
 			bumped.Segs[last-1].Num++
@@ -225,7 +225,7 @@ func (c Constraint) Matches(v Version) bool {
 	// version's extra trailing segments are wildcards (== 1.2 matches
 	// 1.2.5-1), the way LuaRocks reads constraints.
 	n := len(c.Ver.Segs)
-	cmp := cmpSegs(v.Segs[:min(n, len(v.Segs))], c.Ver.Segs)
+	cmp := cmpSegs(trunc(v.Segs, n), c.Ver.Segs)
 	switch c.Op {
 	case "==":
 		if cmp != 0 {
@@ -257,6 +257,13 @@ func (c Constraint) Matches(v Version) bool {
 		return v.Rev < c.Ver.Rev
 	}
 	return false
+}
+
+func trunc(s []seg, n int) []seg {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
 }
 
 // Req is a parsed dependency request: a package name plus version
@@ -401,8 +408,9 @@ func (r Req) String() string {
 // LatestMatch returns the highest released version satisfying the request,
 // dev versions only when the request names one.
 func LatestMatch(versions []Version, req Req) (Version, bool) {
-	sorted := slices.Clone(versions)
-	slices.SortFunc(sorted, func(a, b Version) int { return b.Compare(a) })
+	sorted := make([]Version, len(versions))
+	copy(sorted, versions)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Compare(sorted[j]) > 0 })
 	for _, v := range sorted {
 		if req.Matches(v) {
 			return v, true
