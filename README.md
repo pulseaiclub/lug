@@ -9,6 +9,8 @@ the product.
 
 - **Lua 5.4 syntax** — closures, metatables, varargs, coroutines, `goto`,
   integer division, bitwise operators, `<const>` attributes.
+- **Luau-style types** — optional type annotations with a checker that never
+  executes: annotated code is verified, unannotated code stays unchecked.
 - **Typed Go interop** — bind any Go function, expose any Go value; fields and
   methods stay reachable from Lua. Reflection happens once at bind time.
 - **Embedding** — run Lua directly inside the Go process, with one environment
@@ -70,6 +72,56 @@ func main() {
 
 `lug.New()` is one environment. Use a new one per script when scripts must not
 see each other's globals.
+
+## Type annotations
+
+Scripts can carry Luau-style type annotations. They are pure syntax: the
+interpreter erases them, so an annotated script runs exactly like the same
+script without them. Checking is a separate pass a host runs when it wants:
+
+```go
+errs, err := lug.CheckString(src, "plugin.lua")
+if err != nil {
+	return err // a syntax error, not a type error
+}
+for _, e := range errs {
+	fmt.Printf("plugin.lua:%d: %s\n", e.Line, e.Msg)
+}
+```
+
+The surface follows Luau: annotations on locals, parameters, returns and
+loop variables; `type` / `export type` aliases with generic parameters and
+defaults; unions `A | B`, optionals `T?`, intersections `A & B`; tables as
+records `{ x: number }`, dictionaries `{ [string]: number }` or arrays
+`{ number }`; function types `(number, string?) -> boolean` with varargs
+`...number`; singletons `"get" | "set"`; `typeof(expr)`; and generic
+functions `<T>(T) -> T`, instantiated at each call.
+
+```lua
+type Point = { x: number, y: number }
+type Handler<T = string> = (T) -> boolean
+type Tree = { value: number, children: { Tree } }  -- recursive aliases work
+
+local function dist(a: Point, b: Point): number
+	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+end
+
+local m: "read" | "write" = "read"
+local leaf: Tree = { value = 1, children = {} }
+```
+
+Checking is **gradual**, in Luau's nonstrict sense: only annotated code can
+produce an error. Unannotated bindings flow as `any`, unknown globals stay
+silent, and metatable idioms (`obj + obj`, `t[k]` on constructed tables)
+resolve rather than complain — the whole existing-language corpus runs
+through the checker without a single false positive. Annotated bindings are
+enforced on assignment, calls are checked against signatures (the standard
+library is typed: `string`, `table`, `math`, `json`, `http`, `crypto`, ...),
+returns are checked against the declared list, and an uninitialized
+`local n: number` reads as `number?` until something is stored.
+
+A compiled script checks through the same pass: `s.TypeCheck()`. Run
+`go run ./examples/types` to see the checker report on an annotated script.
 
 ## Embedding API
 
@@ -472,11 +524,13 @@ Run them yourself: `go test ./internal/interp -bench . -run xxx`.
 
 ```
 lug.go                 public embedding API (Bind, Expose, ValueOf, CallErr, ...)
+check.go               public type-checking API (CheckString, CheckFile, Script.TypeCheck)
 script.go              Compile / CompileFile / DoString / DoFile
 generic.go             As / Get / Run1 / Slice / TableOf / Userdata helpers
 internal/lexer         Lua 5.4 lexer
 internal/ast           surface AST
 internal/parser        recursive-descent parser with precedence climbing
+internal/types         the Luau-style type system (annotations, aliases, checker)
 internal/interp        the interpreter: AST -> values
 internal/pkgmgr        the package manager engine (registry, resolver, install tree)
 runtime/               values, tables, closures, metatables, stdlib, coroutines
@@ -487,6 +541,7 @@ examples/http          the http library against a local server
 examples/publish-plugin  scaffold, publish (git + tag) and consume a plugin
 examples/stdlib        tour of the new standard-library pieces
 examples/files         the io library's file handles in a scratch directory
+examples/types         the type checker reporting on an annotated script
 examples/webhook       HMAC-SHA256 verification with crypto, hex and time
 ```
 
@@ -537,6 +592,9 @@ creates a GitHub Release with generated notes.
 - `load` accepts string chunks only, not reader functions.
 - Error messages carry no line numbers; `debug.traceback` names functions and
   call lines instead.
+- Type checking sees one file at a time: `require`d modules are `any`, and
+  refinements like narrowing `if x then` are not applied. Metatables make
+  operators on tables legal, so they stay unchecked.
 - No `_ENV`/`setfenv` rebinding.
 - A running Lua call cannot be interrupted: the `http` library and `time.sleep`
   follow the environment's context, but a pure Lua loop runs until it returns.

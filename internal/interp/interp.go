@@ -20,6 +20,7 @@ package interp
 import (
 	"github.com/pulseaiclub/lug/internal/ast"
 	"github.com/pulseaiclub/lug/internal/parser"
+	"github.com/pulseaiclub/lug/internal/types"
 	lg "github.com/pulseaiclub/lug/runtime"
 )
 
@@ -223,6 +224,9 @@ func walkStmts(stmts []ast.Stmt, out map[*ast.Block]int, add func(int)) {
 			for _, v := range x.Vals {
 				walkExpr(v, out)
 			}
+		case *ast.TypeAliasStmt:
+			// Type annotations declare no locals and hold no evaluated
+			// expressions.
 		}
 	}
 }
@@ -269,6 +273,13 @@ func Parse(source string, name string) (*Program, error) {
 		return nil, err
 	}
 	return Compile(file, name), nil
+}
+
+// TypeCheck reports the type errors of the compiled program without running
+// it. Annotations are erased at run time, so the result never changes what
+// the program does.
+func (p *Program) TypeCheck() []types.Error {
+	return types.Check(p.file, p.src)
 }
 
 // Source returns the chunk name the program was compiled from.
@@ -545,6 +556,8 @@ func (f *frame) stmt(s ast.Stmt) flow {
 		return flowGoto
 	case *ast.LabelStmt:
 		// Labels are resolved by block(); nothing to do at run time.
+	case *ast.TypeAliasStmt:
+		// Annotations are erased at run time: a type alias evaluates nothing.
 	}
 	return flowNormal
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/pulseaiclub/lug/internal/pkgmgr"
@@ -177,18 +178,11 @@ func refreshPkgPath(e *Env, m *pkgmgr.Manager) error {
 		return err
 	}
 	current, _ := strOf(t.Get(String("path")))
-	var kept []string
-	for _, entry := range strings.Split(current, ";") {
-		if entry == "" {
-			continue
-		}
-		// Drop entries this tree (or any default-named .lug tree) installed;
-		// keep the rest.
-		if isManagedPath(entry, m.Root) {
-			continue
-		}
-		kept = append(kept, entry)
-	}
+	// Drop empty entries and entries this tree (or any default-named .lug
+	// tree) installed; keep the rest.
+	kept := slices.DeleteFunc(strings.Split(current, ";"), func(entry string) bool {
+		return entry == "" || isManagedPath(entry, m.Root)
+	})
 	parts := append([]string{}, patterns...)
 	parts = append(parts, kept...)
 	t.Set(String("path"), String(strings.Join(parts, ";")))

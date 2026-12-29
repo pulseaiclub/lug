@@ -1,8 +1,9 @@
 package runtime
 
 import (
+	"maps"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -16,11 +17,11 @@ func installURL(e *Env) {
 	reg := func(name string, fn Fn) { lib.Set(String(name), NewClosure(fn, "url."+name)) }
 
 	reg("escape", func(env *Env, args []Value) []Value {
-		return []Value{String(urlEscape(osStr("url.escape", args, 0)))}
+		return []Value{String(urlEscape(checkStr("url.escape", args, 0)))}
 	})
 
 	reg("unescape", func(env *Env, args []Value) []Value {
-		out, err := url.PathUnescape(osStr("url.unescape", args, 0))
+		out, err := url.PathUnescape(checkStr("url.unescape", args, 0))
 		if err != nil {
 			Errorf("url.unescape: %v", err)
 		}
@@ -28,11 +29,11 @@ func installURL(e *Env) {
 	})
 
 	reg("query_escape", func(env *Env, args []Value) []Value {
-		return []Value{String(url.QueryEscape(osStr("url.query_escape", args, 0)))}
+		return []Value{String(url.QueryEscape(checkStr("url.query_escape", args, 0)))}
 	})
 
 	reg("query_unescape", func(env *Env, args []Value) []Value {
-		out, err := url.QueryUnescape(osStr("url.query_unescape", args, 0))
+		out, err := url.QueryUnescape(checkStr("url.query_unescape", args, 0))
 		if err != nil {
 			Errorf("url.query_unescape: %v", err)
 		}
@@ -44,11 +45,11 @@ func installURL(e *Env) {
 	})
 
 	reg("parse", func(env *Env, args []Value) []Value {
-		return []Value{TableVal(urlParse(osStr("url.parse", args, 0)))}
+		return []Value{TableVal(urlParse(checkStr("url.parse", args, 0)))}
 	})
 
 	reg("parse_query", func(env *Env, args []Value) []Value {
-		return []Value{TableVal(urlParseQuery(osStr("url.parse_query", args, 0)))}
+		return []Value{TableVal(urlParseQuery(checkStr("url.parse_query", args, 0)))}
 	})
 
 	e.Set("url", TableVal(lib))
@@ -86,7 +87,7 @@ func urlQuery(t *Table) string {
 		}
 		keys = append(keys, k.Str())
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	var parts []string
 	add := func(key, value string) {
 		parts = append(parts, url.QueryEscape(key)+"="+url.QueryEscape(value))
@@ -153,11 +154,7 @@ func urlParseQuery(raw string) *Table {
 		Errorf("url.parse_query: %v", err)
 	}
 	t := NewTable()
-	keys := make([]string, 0, len(values))
-	for k := range values {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(values))
 	for _, k := range keys {
 		v := values[k]
 		t.Set(String(k), String(v[len(v)-1]))

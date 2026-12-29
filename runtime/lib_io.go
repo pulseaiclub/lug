@@ -488,7 +488,7 @@ func ioFileSeek(_ *Env, lf *luaFile, args []Value) []Value {
 	lf.ioUsable()
 	whence := "cur"
 	if !Arg(args, 0).IsNil() {
-		whence = osStr("seek", args, 0)
+		whence = checkStr("seek", args, 0)
 	}
 	off := int64(0)
 	if !Arg(args, 1).IsNil() {
@@ -539,10 +539,10 @@ func ioFileClose(_ *Env, lf *luaFile, _ []Value) []Value {
 // ioOpenFn implements io.open: a handle, or nil plus a message on failure
 // (a missing file is a result, not an error).
 func ioOpenFn(_ *Env, args []Value) []Value {
-	path := osStr("open", args, 0)
+	path := checkStr("open", args, 0)
 	mode := "r"
 	if !Arg(args, 1).IsNil() {
-		mode = osStr("open", args, 1)
+		mode = checkStr("open", args, 1)
 	}
 	f, err := os.OpenFile(path, ioCheckMode(mode), 0666)
 	if err != nil {
@@ -581,7 +581,7 @@ func ioFileOrOpen(name string, args []Value, mode string) *luaFile {
 		return lf
 	}
 	if v.IsString() || v.IsNumber() {
-		path := osStr(name, args, 0)
+		path := checkStr(name, args, 0)
 		f, err := os.OpenFile(path, ioCheckMode(mode), 0666)
 		if err != nil {
 			Errorf("%s: %v", path, err)
@@ -622,7 +622,7 @@ func ioLinesFn(env *Env, args []Value) []Value {
 	if Arg(args, 0).IsNil() {
 		return []Value{ioLinesIterator(ioStateFor(env).input, fmts, false)}
 	}
-	path := osStr("lines", args, 0)
+	path := checkStr("lines", args, 0)
 	f, err := os.Open(path)
 	if err != nil {
 		Errorf("%s: %v", path, err)

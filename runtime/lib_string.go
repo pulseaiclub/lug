@@ -26,41 +26,18 @@ func installString(e *Env) {
 	reg("packsize", strPacksize)
 }
 
-// checkStringArg returns argument i (1-based) as a string, applying Lua's
-// string coercion of numbers, or raises an error.
-func checkStringArg(args []Value, i int, fname string) string {
-	v := Arg(args, i-1)
-	switch v.kind {
-	case KindString:
-		return v.str
-	case KindNumber:
-		return NumToStr(v.num)
-	}
-	Errorf("bad argument #%d to '%s' (string expected, got %s)", i, fname, v.Type())
-	return ""
-}
-
-func numArg(args []Value, i int, fname string) float64 {
-	v := Arg(args, i-1)
-	if f, ok := ToNumber(v); ok {
-		return f
-	}
-	Errorf("bad argument #%d to '%s' (number expected, got %s)", i, fname, v.Type())
-	return 0
-}
-
 func strLen(env *Env, args []Value) []Value {
-	return []Value{Int(int64(len(checkStringArg(args, 1, "len"))))}
+	return []Value{Int(int64(len(checkStr("len", args, 0))))}
 }
 
 func strSub(env *Env, args []Value) []Value {
-	s := checkStringArg(args, 1, "sub")
+	s := checkStr("sub", args, 0)
 	i, j := 1.0, -1.0
 	if len(args) >= 2 && !args[1].IsNil() {
-		i = numArg(args, 2, "sub")
+		i = checkNum("sub", args, 1)
 	}
 	if len(args) >= 3 && !args[2].IsNil() {
-		j = numArg(args, 3, "sub")
+		j = checkNum("sub", args, 2)
 	}
 	l := len(s)
 	ii, jj := int(i), int(j)
@@ -83,19 +60,19 @@ func strSub(env *Env, args []Value) []Value {
 }
 
 func strUpper(env *Env, args []Value) []Value {
-	return []Value{String(strings.ToUpper(checkStringArg(args, 1, "upper")))}
+	return []Value{String(strings.ToUpper(checkStr("upper", args, 0)))}
 }
 
 func strLower(env *Env, args []Value) []Value {
-	return []Value{String(strings.ToLower(checkStringArg(args, 1, "lower")))}
+	return []Value{String(strings.ToLower(checkStr("lower", args, 0)))}
 }
 
 func strRep(env *Env, args []Value) []Value {
-	s := checkStringArg(args, 1, "rep")
-	n := int64(numArg(args, 2, "rep"))
+	s := checkStr("rep", args, 0)
+	n := int64(checkNum("rep", args, 1))
 	sep := ""
 	if len(args) >= 3 && !args[2].IsNil() {
-		sep = checkStringArg(args, 3, "rep")
+		sep = checkStr("rep", args, 2)
 	}
 	if n <= 0 {
 		return []Value{String("")}
@@ -107,7 +84,7 @@ func strRep(env *Env, args []Value) []Value {
 }
 
 func strReverse(env *Env, args []Value) []Value {
-	s := checkStringArg(args, 1, "reverse")
+	s := checkStr("reverse", args, 0)
 	b := []byte(s)
 	for i, j := 0, len(b)-1; i < j; i, j = i+1, j-1 {
 		b[i], b[j] = b[j], b[i]
@@ -116,13 +93,13 @@ func strReverse(env *Env, args []Value) []Value {
 }
 
 func strByte(env *Env, args []Value) []Value {
-	s := checkStringArg(args, 1, "byte")
+	s := checkStr("byte", args, 0)
 	i, j := 1.0, 1.0
 	if len(args) >= 2 && !args[1].IsNil() {
-		i = numArg(args, 2, "byte")
+		i = checkNum("byte", args, 1)
 	}
 	if len(args) >= 3 && !args[2].IsNil() {
-		j = numArg(args, 3, "byte")
+		j = checkNum("byte", args, 2)
 	} else {
 		j = i
 	}
@@ -169,7 +146,7 @@ func strChar(env *Env, args []Value) []Value {
 func patInit(args []Value, argi int, fname string, slen int) int {
 	init := 1.0
 	if len(args) >= argi && !args[argi-1].IsNil() {
-		init = numArg(args, argi, fname)
+		init = checkNum(fname, args, argi-1)
 	}
 	i := int(init)
 	if i < 0 {
@@ -196,8 +173,8 @@ func capsToValues(s string, caps [][2]int) []Value {
 }
 
 func strFind(env *Env, args []Value) []Value {
-	s := checkStringArg(args, 1, "find")
-	pat := checkStringArg(args, 2, "find")
+	s := checkStr("find", args, 0)
+	pat := checkStr("find", args, 1)
 	init := patInit(args, 3, "find", len(s))
 	plain := len(args) >= 4 && args[3].Truth()
 	if init > len(s)+1 {
@@ -223,8 +200,8 @@ func strFind(env *Env, args []Value) []Value {
 }
 
 func strMatch(env *Env, args []Value) []Value {
-	s := checkStringArg(args, 1, "match")
-	pat := checkStringArg(args, 2, "match")
+	s := checkStr("match", args, 0)
+	pat := checkStr("match", args, 1)
 	init := patInit(args, 3, "match", len(s))
 	if init > len(s)+1 {
 		return nil
@@ -243,8 +220,8 @@ func strMatch(env *Env, args []Value) []Value {
 }
 
 func strGmatch(env *Env, args []Value) []Value {
-	s := checkStringArg(args, 1, "gmatch")
-	pat := checkStringArg(args, 2, "gmatch")
+	s := checkStr("gmatch", args, 0)
+	pat := checkStr("gmatch", args, 1)
 	pos := 0
 	return []Value{NewClosure(func(env *Env, _ []Value) []Value {
 		for pos <= len(s) {
@@ -270,12 +247,12 @@ func strGmatch(env *Env, args []Value) []Value {
 }
 
 func strGsub(env *Env, args []Value) []Value {
-	s := checkStringArg(args, 1, "gsub")
-	pat := checkStringArg(args, 2, "gsub")
+	s := checkStr("gsub", args, 0)
+	pat := checkStr("gsub", args, 1)
 	repl := Arg(args, 2)
 	maxN := -1
 	if len(args) >= 4 && !args[3].IsNil() {
-		maxN = int(numArg(args, 4, "gsub"))
+		maxN = int(checkNum("gsub", args, 3))
 	}
 	var sb strings.Builder
 	count := 0

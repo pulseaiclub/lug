@@ -46,39 +46,41 @@ const (
 	WHILE
 
 	// Symbols.
-	ADD     // +
-	SUB     // -
-	MUL     // *
-	DIV     // /
-	IDIV    // //
-	MOD     // %
-	POW     // ^
-	BAND    // &
-	BOR     // |
-	BXOR    // ~
-	SHL     // <<
-	SHR     // >>
-	EQ      // ==
-	NE      // ~=
-	LE      // <=
-	GE      // >=
-	LT      // <
-	GT      // >
-	LEN     // #
-	ASSIGN  // =
-	LPAREN  // (
-	RPAREN  // )
-	LBRACE  // {
-	RBRACE  // }
-	LBRACK  // [
-	RBRACK  // ]
-	SEMI    // ;
-	COLON   // :
-	COMMA   // ,
-	DOT     // .
-	CONCAT  // ..
-	VARARG  // ...
-	DBCOLON // ::
+	ADD      // +
+	SUB      // -
+	MUL      // *
+	DIV      // /
+	IDIV     // //
+	MOD      // %
+	POW      // ^
+	BAND     // &
+	BOR      // |
+	BXOR     // ~
+	SHL      // <<
+	SHR      // >>
+	EQ       // ==
+	NE       // ~=
+	LE       // <=
+	GE       // >=
+	LT       // <
+	GT       // >
+	LEN      // #
+	ASSIGN   // =
+	LPAREN   // (
+	RPAREN   // )
+	LBRACE   // {
+	RBRACE   // }
+	LBRACK   // [
+	RBRACK   // ]
+	SEMI     // ;
+	COLON    // :
+	COMMA    // ,
+	DOT      // .
+	CONCAT   // ..
+	VARARG   // ...
+	DBCOLON  // ::
+	ARROW    // -> (type annotations)
+	QUESTION // ? (type annotations)
 )
 
 var keywords = map[string]Type{
@@ -102,6 +104,7 @@ var typeNames = map[Type]string{
 	LPAREN: "(", RPAREN: ")", LBRACE: "{", RBRACE: "}", LBRACK: "[",
 	RBRACK: "]", SEMI: ";", COLON: ":", COMMA: ",", DOT: ".", CONCAT: "..",
 	VARARG: "...", DBCOLON: "::",
+	ARROW: "->", QUESTION: "?",
 }
 
 // Name returns a printable name for the token type.
@@ -227,6 +230,9 @@ func (l *Lexer) Next() Token {
 	case "::":
 		l.advance()
 		return Token{Type: DBCOLON, Line: line, Col: col}
+	case "->":
+		l.advance()
+		return Token{Type: ARROW, Line: line, Col: col}
 	}
 	var t Type
 	switch c {
@@ -274,6 +280,8 @@ func (l *Lexer) Next() Token {
 		t = COMMA
 	case '.':
 		t = DOT
+	case '?':
+		t = QUESTION
 	default:
 		l.errf("unexpected symbol near '%c'", c)
 	}
