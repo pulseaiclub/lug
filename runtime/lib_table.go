@@ -144,7 +144,7 @@ func installTable(e *Env) {
 	e.Set("unpack", unpackVal)
 
 	reg("pack", func(env *Env, args []Value) []Value {
-		t := NewTable()
+		t := NewTableCap(len(args), 1)
 		for i, v := range args {
 			t.Set(Number(float64(i+1)), v)
 		}

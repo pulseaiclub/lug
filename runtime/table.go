@@ -33,6 +33,22 @@ type Table struct {
 // NewTable creates an empty table.
 func NewTable() *Table { return &Table{} }
 
+// NewTableCap creates an empty table with room for narr sequential values and
+// nrec non-sequential keys, like lua_createtable. Presizing avoids repeated
+// growth of the array part and the insertion-order bookkeeping. Hints ≤ 0 are
+// ignored.
+func NewTableCap(narr, nrec int) *Table {
+	t := &Table{}
+	if narr > 0 {
+		t.arr = make([]Value, 0, narr)
+	}
+	if nrec > 0 {
+		t.order = make([]orderEntry, 0, nrec)
+		t.ordPos = make(map[any]int, nrec)
+	}
+	return t
+}
+
 // Metatable returns the table's metatable, or nil.
 func (t *Table) Metatable() *Table { return t.meta }
 

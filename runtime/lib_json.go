@@ -247,7 +247,7 @@ func jsonToValue(v any) Value {
 	case string:
 		return String(x)
 	case []any:
-		t := NewTable()
+		t := NewTableCap(len(x), 0)
 		for i, item := range x {
 			t.Set(Number(float64(i+1)), jsonToValue(item))
 		}
@@ -260,7 +260,7 @@ func jsonToValue(v any) Value {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
-		t := NewTable()
+		t := NewTableCap(0, len(keys))
 		for _, k := range keys {
 			t.Set(String(k), jsonToValue(x[k]))
 		}

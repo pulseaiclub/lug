@@ -819,7 +819,18 @@ func (f *frame) methodExpr(x *ast.MethodExpr) []lg.Value {
 }
 
 func (f *frame) tableExpr(x *ast.TableExpr) lg.Value {
-	t := lg.NewTable()
+	// Static field counts presize the array part and the insertion-order
+	// bookkeeping; the last positional field may expand to more values, which
+	// just grows past the hint as usual.
+	narr, nrec := 0, 0
+	for _, fd := range x.Fields {
+		if fd.Key == nil {
+			narr++
+		} else {
+			nrec++
+		}
+	}
+	t := lg.NewTableCap(narr, nrec)
 	n := 0
 	for i, fd := range x.Fields {
 		last := i == len(x.Fields)-1

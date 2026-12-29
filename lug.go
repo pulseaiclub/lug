@@ -81,6 +81,11 @@ func ValueOf(v any) Value { return runtime.Pack(v) }
 // NewTable creates an empty table.
 func NewTable() *Table { return runtime.NewTable() }
 
+// NewTableCap creates an empty table with room for narr sequential values and
+// nrec non-sequential keys, like lua_createtable. Presizing avoids repeated
+// growth while the table is being filled. Hints ≤ 0 are ignored.
+func NewTableCap(narr, nrec int) *Table { return runtime.NewTableCap(narr, nrec) }
+
 // New creates an environment with the full standard library installed. Call
 // env.Close when the host is done with it.
 func New() *Env { return runtime.New() }
