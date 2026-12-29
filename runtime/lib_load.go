@@ -7,9 +7,9 @@ import (
 )
 
 // LoaderFunc compiles Lua source into a callable at run time. The lug package
-// installs a typed VM-backed loader, so importing lug is enough to make load,
-// loadfile and dofile available; a program that uses only the runtime package
-// does not pay for the compiler and does not get them.
+// installs one backed by the AST interpreter, so importing lug is enough to
+// make load, loadfile and dofile available; a program that uses only the
+// runtime package does not pay for the interpreter and does not get them.
 type LoaderFunc func(source, chunkname string) (Fn, error)
 
 var defaultLoader atomic.Value // LoaderFunc, including a typed nil to uninstall
@@ -55,19 +55,7 @@ func baseLoad(env *Env, args []Value) []Value {
 	if fn == nil {
 		return []Value{Nil, String("loader returned nil function")}
 	}
-	return []Value{closureWithLoadEnv(env, fn, name)}
-}
-
-// closureWithLoadEnv preserves the environment used to load a chunk when a
-// host calls the returned function without an explicit environment. Calls
-// from Lua always pass their current environment and therefore override it.
-func closureWithLoadEnv(loadEnv *Env, fn Fn, name string) Value {
-	return NewClosure(func(callEnv *Env, args []Value) []Value {
-		if callEnv == nil {
-			callEnv = loadEnv
-		}
-		return fn(callEnv, args)
-	}, name)
+	return []Value{NewClosure(fn, name)}
 }
 
 // baseLoadFile implements loadfile([filename]).
@@ -105,5 +93,5 @@ func loadFile(env *Env, args []Value) (Value, error) {
 	if fn == nil {
 		return Nil, fmt.Errorf("loader returned nil function")
 	}
-	return closureWithLoadEnv(env, fn, "@"+path), nil
+	return NewClosure(fn, "@"+path), nil
 }

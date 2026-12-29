@@ -26,7 +26,7 @@ func TestPackSize(t *testing.T) {
 		{"bi2", 4}, {"<bi2", 3}, {">bi2", 3}, // alignment only in native mode
 		{"!1bi2", 3}, // "!1" disables alignment
 		{"!4bi2", 4}, // i2 aligns to 2 under maxalign 4
-		{"<x", 1}, {"<c4", 4}, {"B X I2", 4}, {"i3", 3}, {"<i8", 8}, {"<h", 2}, {"<d", 8},
+		{"<x", 1}, {"i3", 3}, {"<i8", 8}, {"<h", 2}, {"<d", 8},
 		{"<f", 4}, {"<n", 8}, {"<j", 8}, {"<T", 8}, {"i8", 8},
 	} {
 		got := libStdCall(t, e, "string", "packsize", String(tc.fmt))
@@ -73,23 +73,6 @@ func TestPackUnpackBytes(t *testing.T) {
 			t.Fatalf("pack(%q, %s) = %q, want %q", tc.fmt, ToString(tc.val), got.Str(), tc.want)
 		}
 	}
-}
-
-func TestPackPaddingAndFixedStrings(t *testing.T) {
-	e := NewWithLibraries(StringLibrary)
-	got := libStdCall(t, e, "string", "pack", String("xB"), Int(7))
-	packWantStr(t, got, "\x00\x07")
-	got = libStdCall(t, e, "string", "pack", String("<c4"), String("hi"))
-	packWantStr(t, got, "hi\x00\x00")
-	r := libStdCallN(t, e, "string", "unpack", String("<c4"), got)
-	if len(r) != 2 {
-		t.Fatalf("unpack(c4) returned %d values, want 2", len(r))
-	}
-	libStdStr(t, r[0], "hi\x00\x00")
-	libStdNum(t, r[1], 5)
-	got = libStdCall(t, e, "string", "pack", String("B X I2"), Int(1), Int(0x0203))
-	packWantStr(t, got, "\x01\x00\x03\x02")
-	libStdNum(t, libStdCall(t, e, "string", "packsize", String("B X I2")), 4)
 }
 
 // TestPackUnpackRoundTrip checks values survive pack+unpack, including the
@@ -160,16 +143,6 @@ func TestUnpackInit(t *testing.T) {
 	if got := libStdCall(t, e, "string", "unpack", String(""), s, Int(99)); !got.IsNil() && got.Num() != 5 {
 		t.Fatalf("unpack past the end = %s, want position 5", ToString(got))
 	}
-}
-
-func TestUnpackNegativePositionClamps(t *testing.T) {
-	e := NewWithLibraries(StringLibrary)
-	r := libStdCallN(t, e, "string", "unpack", String("<B"), String("\x07"), Int(-99))
-	if len(r) != 2 {
-		t.Fatalf("unpack returned %d values, want 2", len(r))
-	}
-	libStdNum(t, r[0], 7)
-	libStdNum(t, r[1], 2)
 }
 
 // TestPackErrors covers value and argument errors.

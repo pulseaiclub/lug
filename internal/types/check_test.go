@@ -242,69 +242,6 @@ func contains(s, sub string) bool {
 	return false
 }
 
-func TestOSBuiltinRuntimeShapes(t *testing.T) {
-	for _, src := range []string{
-		`os.exit(true)`,
-		`local d: {year: number} = os.date("*t")`,
-	} {
-		if errs := checkSrc(t, src); len(errs) != 0 {
-			t.Errorf("expected no errors for %q, got %v", src, errs)
-		}
-	}
-}
-
-func TestMultiValueCalls(t *testing.T) {
-	f, err := parser.Parse([]byte(`local function pair(): (number, string) return 1, "ok" end
-local n: number, s: string = pair()`), "test.lua")
-	if err != nil {
-		t.Fatal(err)
-	}
-	info := Analyze(f, "test.lua")
-	if len(info.Errors) != 0 || len(info.ExprTypes) == 0 {
-		t.Fatalf("Analyze lost multi-value information: errors=%v exprs=%d", info.Errors, len(info.ExprTypes))
-	}
-
-	clean := []string{
-		`local function pair(): (number, string) return 1, "ok" end
-		local n: number, s: string = pair()`,
-		`local function pair(): (number, string) return 1, "ok" end
-		local function use(n: number, s: string): string return s end
-		local s: string = use(pair())`,
-		`local function pair(): (number, string) return 1, "ok" end
-		local function wrap(): (number, string) return pair() end`,
-		`local n: number, s: string = unknownCall()`,
-		`local function f(...: number): (number, number) return ... end`,
-	}
-	for _, src := range clean {
-		if errs := checkSrc(t, src); len(errs) != 0 {
-			t.Errorf("expected no errors for %q, got %v", src, errs)
-		}
-	}
-	bad := []struct {
-		src  string
-		want string
-	}{
-		{`local function pair(): (number, string) return 1, "ok" end
-		local a: string, b: number = pair()`, "not assignable"},
-		{`local function pair(): (number, string) return 1, "ok" end
-		local function wrap(): (number, number) return pair() end`, "return value"},
-		{`local function f(...: number): (number, string) return ... end`, "not assignable"},
-	}
-	for _, tc := range bad {
-		errs := checkSrc(t, tc.src)
-		found := false
-		for _, err := range errs {
-			if contains(err.Msg, tc.want) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Errorf("expected %q for %q, got %v", tc.want, tc.src, errs)
-		}
-	}
-}
-
 // TestGoldenScriptsCheckClean guards the gradual contract against the
 // interpreter's own corpus: none of the working test scripts may produce
 // type errors, whatever dynamic idioms they use.

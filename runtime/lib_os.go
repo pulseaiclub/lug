@@ -178,7 +178,7 @@ func installOS(e *Env) {
 	})
 
 	reg("getenv", func(env *Env, args []Value) []Value {
-		if v, ok := os.LookupEnv(checkStr("getenv", args, 0)); ok {
+		if v, ok := os.LookupEnv(checkStr("getenv", args, 0)); ok && v != "" {
 			return []Value{String(v)}
 		}
 		return []Value{Nil}

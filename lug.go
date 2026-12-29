@@ -1,6 +1,5 @@
-// Package lug embeds Lua in Go: scripts are parsed, type-checked, lowered to
-// IR and executed by a VM at run time. There is no generated code or Go
-// toolchain in the loop.
+// Package lug embeds Lua in Go: scripts are interpreted at run time, so there
+// is no build step, no generated code, and no Go toolchain in the loop.
 //
 //	env := lug.New()
 //	lug.Bind(env, "log", func(msg string) { fmt.Println(msg) })
@@ -16,7 +15,7 @@
 // Lua functions are ordinary values (Fn), so scripts and Go code call each
 // other freely, and pcall, coroutines, metatables and the standard library work
 // the same on both sides. Lua's own load, loadfile and dofile are available
-// because importing this package installs the compiler and VM loader.
+// because importing this package links the interpreter.
 //
 // lug is a library only: there is no command and no generated code. A host
 // program decides when to load and run scripts.

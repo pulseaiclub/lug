@@ -21,9 +21,8 @@ import (
 //	l L j J T    8-byte signed/unsigned integers (l/j/L/J; T is size_t)
 //	f d n        float (4 bytes), double (8), Lua number (double, 8)
 //	sN           string with an N-byte length prefix (s8 by default)
-//	cN           fixed-length string with exactly N bytes
 //	z            zero-terminated string
-//	x            one padding byte; X aligns the next option
+//	x            one padding byte
 //
 // Spaces and tabs between options are ignored. packsize refuses s and z,
 // whose size depends on the value. Integers are converted through float64,
@@ -131,43 +130,18 @@ func packItemOpt(name, f string, i *int, c byte, st *packState) packOpt {
 		if o.size < 1 || o.size > 8 {
 			Errorf("bad argument #1 to '%s' (string size (%d) out of limits [1,8])", name, o.size)
 		}
-	case 'c':
-		before := *i
-		o.size = packDigits(f, i)
-		if *i == before || o.size <= 0 {
-			Errorf("bad argument #1 to '%s' (positive size expected for 'c')", name)
-		}
 	case 'z', 'x':
 		o.size = 1
-	case 'X':
-		o.size = 0
-		o.align = packNextAlign(name, f, *i, *st)
 	default:
 		Errorf("bad argument #1 to '%s' (unrecognized format option '%c')", name, c)
 		return o
 	}
 	// Strings and padding are never aligned; everything else aligns to
-	// min(item size, maximum alignment), and only in native mode. X already
-	// got the alignment of the option that follows it.
-	if st.aligned && c != 'c' && c != 'X' && c != 'x' && c != 'z' && c != 's' {
+	// min(item size, maximum alignment), and only in native mode.
+	if st.aligned && c != 'x' && c != 'z' && c != 's' {
 		o.align = min(o.size, st.maxalign)
 	}
 	return o
-}
-
-// packNextAlign finds the alignment of the next real option after X. Format
-// modifiers belong to that next option, so they are applied to a copy of the
-// current state while looking ahead and will be applied normally later.
-func packNextAlign(name, f string, i int, st packState) int {
-	c, ni, ok := packAdvance(name, f, i, &st)
-	if !ok {
-		Errorf("bad argument #1 to '%s' (X must be followed by an option)", name)
-	}
-	if c == 'X' {
-		return packNextAlign(name, f, ni, st)
-	}
-	o := packItemOpt(name, f, &ni, c, &st)
-	return o.align
 }
 
 // packCheckRange raises "integer overflow" when v does not fit o's size and
@@ -257,15 +231,6 @@ func strPack(env *Env, args []Value) []Value {
 		switch o.code {
 		case 'x':
 			b = append(b, 0)
-		case 'c':
-			s := checkStr("pack", args, argi)
-			if len(s) > o.size {
-				ErrorString("string longer than given size")
-			}
-			b = append(b, s...)
-			b = append(b, make([]byte, o.size-len(s))...)
-		case 'X':
-			// The alignment padding was emitted before this option.
 		case 'f', 'd', 'n':
 			v := checkNum("pack", args, argi)
 			bits := uint64(math.Float64bits(v))
@@ -292,9 +257,7 @@ func strPack(env *Env, args []Value) []Value {
 			packCheckRange(v, o)
 			b = packAppendUint(b, uint64(v), o.size, st.little)
 		}
-		if o.code != 'x' && o.code != 'X' {
-			argi++
-		}
+		argi++
 	}
 	return []Value{String(string(b))}
 }
@@ -345,9 +308,6 @@ func strUnpack(env *Env, args []Value) []Value {
 	if pos > int64(len(s))+1 {
 		pos = int64(len(s)) + 1
 	}
-	if pos < 1 {
-		pos = 1
-	}
 	p := int(pos) - 1
 	var out []Value
 	for {
@@ -362,12 +322,6 @@ func strUnpack(env *Env, args []Value) []Value {
 		case 'x':
 			packNeed(s, p, 1)
 			p++
-		case 'c':
-			packNeed(s, p, o.size)
-			out = append(out, String(s[p:p+o.size]))
-			p += o.size
-		case 'X':
-			// The alignment padding was consumed before this option.
 		case 'f', 'd', 'n':
 			packNeed(s, p, o.size)
 			bits := packReadUint(s, p, o.size, st.little)
