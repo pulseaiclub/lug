@@ -1,10 +1,13 @@
 package runtime
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // ioTestCall calls io.name, failing the test when it raises.
@@ -402,4 +405,126 @@ func TestIOTmpfile(t *testing.T) {
 		t.Fatal("tmpfile close did not return true")
 	}
 	libStdErr(t, "attempt to use a closed file", func() { ioTestMethodRaw(t, e, f, "read", String("l")) })
+}
+
+func TestIOPopenRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell commands")
+	}
+	e := NewWithLibraries(installIO)
+	f := ioTestCall(t, e, "popen", String("printf 'pipe hello\\nsecond line\\n'"))[0]
+	libStdStr(t, ioTestMethod(t, e, f, "read", String("l"))[0], "pipe hello")
+	libStdStr(t, ioTestMethod(t, e, f, "read", String("a"))[0], "second line\n")
+	res := ioTestMethod(t, e, f, "close")
+	if !RawEqual(res[0], True) {
+		t.Fatalf("popen close = %s, want true", ToString(res[0]))
+	}
+	// The handle is spent like any other.
+	libStdErr(t, "attempt to use a closed file", func() { ioTestMethodRaw(t, e, f, "read", String("l")) })
+}
+
+func TestIOPopenExitStatus(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell commands")
+	}
+	e := NewWithLibraries(installIO)
+	// Drain the pipe, then close: the child's exit status comes back the
+	// way pclose reports it.
+	f := ioTestCall(t, e, "popen", String("exit 4"))[0]
+	for ioTestMethod(t, e, f, "read", String("l"))[0].Truth() {
+	}
+	res := ioTestMethod(t, e, f, "close")
+	if !res[0].IsNil() || ToString(res[1]) != "exit" {
+		t.Fatalf("popen exit 4 close = %v %v, want nil \"exit\"", res[0], res[1])
+	}
+	if code, _ := ToNumber(res[2]); code != 4 {
+		t.Fatalf("popen exit 4 code = %v, want 4", res[2])
+	}
+	// A missing command still runs (through the shell): the shell reports
+	// 127, with the child's complaint silenced.
+	f = ioTestCall(t, e, "popen", String("no-such-command-in-lug-tests 2>/dev/null"))[0]
+	for ioTestMethod(t, e, f, "read", String("l"))[0].Truth() {
+	}
+	res = ioTestMethod(t, e, f, "close")
+	if !res[0].IsNil() || ToString(res[1]) != "exit" {
+		t.Fatalf("popen missing command close = %v %v, want nil \"exit\"", res[0], res[1])
+	}
+	if code, _ := ToNumber(res[2]); code != 127 {
+		t.Fatalf("popen missing command code = %v, want 127", res[2])
+	}
+}
+
+func TestIOPopenIOClose(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell commands")
+	}
+	e := NewWithLibraries(installIO)
+	// io.close(f) on a popen handle is pclose, exactly like f:close().
+	f := ioTestCall(t, e, "popen", String("exit 5"))[0]
+	for ioTestMethod(t, e, f, "read", String("l"))[0].Truth() {
+	}
+	got := libStdCallN(t, e, "io", "close", f)
+	if !got[0].IsNil() || ToString(got[1]) != "exit" {
+		t.Fatalf("io.close(popen) = %v %v, want nil \"exit\" 5", got[0], got[1])
+	}
+	if code, _ := ToNumber(got[2]); code != 5 {
+		t.Fatalf("io.close(popen) code = %v, want 5", got[2])
+	}
+}
+
+func TestIOPopenWrite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell commands")
+	}
+	e := NewWithLibraries(installIO)
+	path := filepath.Join(t.TempDir(), "piped.txt")
+	f := ioTestCall(t, e, "popen", String("cat > "+path), String("w"))[0]
+	ioTestMethod(t, e, f, "write", String("written through a pipe\n"))
+	ioTestMethod(t, e, f, "write", String("and twice"))
+	if res := ioTestMethod(t, e, f, "close"); !res[0].Truth() {
+		t.Fatalf("popen write close = %s, want true", ToString(res[0]))
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading the piped file: %v", err)
+	}
+	if string(got) != "written through a pipe\nand twice" {
+		t.Fatalf("piped file = %q", got)
+	}
+}
+
+func TestIOPopenBadMode(t *testing.T) {
+	e := NewWithLibraries(installIO)
+	libStdErr(t, "invalid mode", func() {
+		libStdCallN(t, e, "io", "popen", String("echo x"), String("q"))
+	})
+}
+
+func TestIOPopenCancel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell commands")
+	}
+	e := NewWithLibraries(installIO)
+	ctx, cancel := context.WithCancel(context.Background())
+	prev := e.SetContext(ctx)
+	defer e.SetContext(prev)
+
+	f := ioTestCall(t, e, "popen", String("sleep 30"))[0]
+	// Killing the Env's context kills the child; the pipe then ends and the
+	// close reports the signal.
+	cancel()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if ioTestMethod(t, e, f, "read", String("l"))[0].IsNil() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	res := ioTestMethod(t, e, f, "close")
+	if !res[0].IsNil() || ToString(res[1]) != "signal" {
+		t.Fatalf("close after cancel = %v %v, want nil \"signal\"", res[0], res[1])
+	}
+	if sig, _ := ToNumber(res[2]); sig != 9 {
+		t.Fatalf("signal = %v, want 9 (SIGKILL)", res[2])
+	}
 }

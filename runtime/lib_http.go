@@ -16,8 +16,9 @@ import (
 
 // installHTTP registers the "http" library: a buffered request (http.request),
 // a streaming response (http.open, whose response reads chunks with read,
-// lines or sse), and a Server-Sent Events convenience (http.sse) for streaming
-// model APIs.
+// lines or sse), a Server-Sent Events convenience (http.sse) for streaming
+// model APIs, and a local server (http.serve) for callback and webhook
+// endpoints.
 //
 // Requests follow the Env's context (Env.SetContext), so a host cancels an
 // in-flight request or stream by cancelling that context. A host that does not
@@ -30,6 +31,7 @@ func installHTTP(e *Env) {
 	reg("request", httpRequest)
 	reg("open", httpOpen)
 	reg("sse", httpSSE)
+	reg("serve", httpServeFn)
 	e.Set("http", TableVal(lib))
 }
 

@@ -1,12 +1,49 @@
 package runtime
 
 import (
+	"errors"
 	"math"
 	"os"
+	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
+
+// shellCommand wraps command for the platform's shell: "sh -c" everywhere
+// but Windows, where "cmd /c" takes over. An empty command names the shell
+// itself, for os.execute()'s no-argument shell test.
+func shellCommand(command string) (string, []string) {
+	if runtime.GOOS == "windows" {
+		if command == "" {
+			return "cmd", nil
+		}
+		return "cmd", []string{"/c", command}
+	}
+	if command == "" {
+		return "sh", nil
+	}
+	return "sh", []string{"-c", command}
+}
+
+// execExitValues reports a finished process the way Lua does: true on
+// success, else nil plus "exit" or "signal" plus the code (127 when the
+// shell itself could not run, as C's system reports).
+func execExitValues(err error) []Value {
+	if err == nil {
+		return []Value{True, String("exit"), Int(0)}
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return []Value{Nil, String("signal"), Int(int64(ws.Signal()))}
+		}
+		return []Value{Nil, String("exit"), Int(int64(ee.ExitCode()))}
+	}
+	return []Value{Nil, String("exit"), Int(127)}
+}
 
 // osStart is the process-start proxy used by os.clock.
 var osStart = time.Now()
@@ -235,6 +272,21 @@ func installOS(e *Env) {
 			os.Exit(code)
 		}
 		return nil
+	})
+
+	reg("execute", func(env *Env, args []Value) []Value {
+		if Arg(args, 0).IsNil() {
+			// system(NULL): true when a shell is available.
+			name, _ := shellCommand("")
+			_, err := exec.LookPath(name)
+			return []Value{Bool(err == nil)}
+		}
+		name, sargs := shellCommand(osStr("execute", args, 0))
+		ctx, cancel := env.operationContext()
+		defer cancel()
+		proc := exec.CommandContext(ctx, name, sargs...)
+		proc.Stdin, proc.Stdout, proc.Stderr = os.Stdin, os.Stdout, os.Stderr
+		return execExitValues(proc.Run())
 	})
 
 	reg("remove", func(_ *Env, args []Value) []Value {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 )
@@ -17,7 +18,9 @@ type luaFile struct {
 	writer *bufio.Writer // nil when writes must go straight through (stdout/stderr)
 	reader *bufio.Reader // lazily created on first read
 	closed bool
-	self   Value // the userdata wrapping this handle
+	self   Value        // the userdata wrapping this handle
+	cancel func()       // io.popen: releases the process context
+	wait   func() error // io.popen: reaps the child once the stream is closed
 }
 
 // ioFile returns the underlying file. The default handles resolve the
@@ -527,13 +530,31 @@ func ioFileSeek(_ *Env, lf *luaFile, args []Value) []Value {
 	return []Value{Number(float64(pos) + 1)}
 }
 
+// ioCloseResult closes the handle and reports the result the way Lua's
+// file:close does: true, or nil plus a message. On a pipe (io.popen) it
+// also reaps the child, reporting its exit status the way pclose does:
+// nil plus "exit"/"signal" plus the code.
+func ioCloseResult(lf *luaFile) []Value {
+	if err := lf.ioClose(); err != nil {
+		if lf.cancel != nil {
+			lf.cancel() // the stream is gone; do not leave the child running
+		}
+		return []Value{Nil, String(err.Error())}
+	}
+	if lf.wait == nil {
+		return []Value{True}
+	}
+	werr := lf.wait()
+	if lf.cancel != nil {
+		lf.cancel()
+	}
+	return execExitValues(werr)
+}
+
 // ioFileClose flushes and closes the handle.
 func ioFileClose(_ *Env, lf *luaFile, _ []Value) []Value {
 	lf.ioUsable()
-	if err := lf.ioClose(); err != nil {
-		return []Value{Nil, String(err.Error())}
-	}
-	return []Value{True}
+	return ioCloseResult(lf)
 }
 
 // ioOpenFn implements io.open: a handle, or nil plus a message on failure
@@ -552,17 +573,15 @@ func ioOpenFn(_ *Env, args []Value) []Value {
 }
 
 // ioCloseFn implements io.close: with no argument it closes the default
-// output.
+// output. On a pipe this is pclose: the child is reaped and its exit
+// status reported.
 func ioCloseFn(env *Env, args []Value) []Value {
 	lf := ioStateFor(env).output
 	if !Arg(args, 0).IsNil() {
 		lf = ioHandle("close", args, 0)
 	}
 	lf.ioUsable()
-	if err := lf.ioClose(); err != nil {
-		return []Value{Nil, String(err.Error())}
-	}
-	return []Value{True}
+	return ioCloseResult(lf)
 }
 
 // ioFlushFn implements io.flush on the default output.
@@ -651,12 +670,97 @@ func ioTmpfileFn(_ *Env, _ []Value) []Value {
 	return []Value{ioNewHandle(f, true).self}
 }
 
+// ioPopenFn implements io.popen: run prog through the shell and return a
+// file handle over its stdout ("r", the default) or stdin ("w"), or nil
+// plus a message when the process could not start. The child's stderr and
+// its other standard streams stay attached to the process, as a command
+// typed at a shell does. Closing the handle reaps the child, so file:close
+// reports its exit status like pclose; a handle nobody closes is reaped
+// when the Env's context ends.
+func ioPopenFn(env *Env, args []Value) []Value {
+	prog := osStr("popen", args, 0)
+	mode := "r"
+	if !Arg(args, 1).IsNil() {
+		mode = osStr("popen", args, 1)
+	}
+	read := true
+	switch mode {
+	case "r", "rb":
+	case "w", "wb":
+		read = false
+	default:
+		Errorf("bad argument #2 to 'popen' (invalid mode)")
+	}
+
+	ctx, cancel := env.operationContext()
+	name, sargs := shellCommand(prog)
+	proc := exec.CommandContext(ctx, name, sargs...)
+	proc.Stderr = os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		cancel()
+		return []Value{Nil, String(err.Error())}
+	}
+	// Each side of the pipe lands where the mode says; the child's other
+	// standard streams stay attached to the process.
+	proc.Stdin, proc.Stdout = os.Stdin, os.Stdout
+	if read {
+		proc.Stdout = w // the child writes, Lua reads r
+	} else {
+		proc.Stdin = r // Lua writes w, the child reads
+	}
+	if err := proc.Start(); err != nil {
+		_ = r.Close()
+		_ = w.Close()
+		cancel()
+		return []Value{Nil, String(err.Error())}
+	}
+	// The parent drops the end it does not hold, so the child's writes (or
+	// reads) see end of stream once it exits.
+	if read {
+		_ = w.Close()
+	} else {
+		_ = r.Close()
+	}
+
+	// Reap exactly once: the normal path is file:close, but a cancelled Env
+	// kills the child through the context and this goroutine reaps it
+	// without the handle.
+	var once sync.Once
+	var waitErr error
+	reap := func() error {
+		once.Do(func() { waitErr = proc.Wait() })
+		return waitErr
+	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			reap()
+		}
+	}()
+
+	file := r
+	if !read {
+		file = w
+	}
+	lf := ioNewHandle(file, true)
+	lf.cancel = cancel
+	lf.wait = func() error {
+		close(done)
+		return reap()
+	}
+	return []Value{lf.self}
+}
+
 // installIO registers the "io" library.
 func installIO(e *Env) {
 	st := ioStateFor(e)
 	lib := NewTable()
 	reg := func(name string, fn Fn) { lib.Set(String(name), NewClosure(fn, "io."+name)) }
 	reg("open", ioOpenFn)
+	reg("popen", ioPopenFn)
 	reg("close", ioCloseFn)
 	reg("flush", ioFlushFn)
 	reg("input", ioInputFn)

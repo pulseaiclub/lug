@@ -3,6 +3,7 @@ package runtime
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -61,6 +62,65 @@ func TestOSExit(t *testing.T) {
 	if code, err = osTestExit(t, Int(1), Int(2)); err == nil ||
 		!strings.Contains(err.Error(), "bad argument #2 to 'exit' (boolean expected, got number)") {
 		t.Fatalf("os.exit(1, 2) = hook %d, err %v; want a bad argument #2 error", code, err)
+	}
+}
+
+// osTestExecute calls os.execute with args and returns its results without
+// failing on a raised error.
+func osTestExecute(t *testing.T, e *Env, args ...Value) (rets []Value, err *LuaError) {
+	t.Helper()
+	if e := Protect(func() { rets = libStdCallN(t, e, "os", "execute", args...) }); e != nil {
+		return nil, e
+	}
+	return rets, nil
+}
+
+func TestOSExecute(t *testing.T) {
+	e := NewWithLibraries(installOS)
+
+	// No argument: a shell is available.
+	rets, err := osTestExecute(t, e)
+	if err != nil || !rets[0].Truth() || len(rets) != 1 {
+		t.Fatalf("os.execute() = %v, err %v; want one true", rets, err)
+	}
+
+	// Success: true, "exit", 0.
+	rets, err = osTestExecute(t, e, String("exit 0"))
+	if err != nil || !rets[0].Truth() || ToString(rets[1]) != "exit" {
+		t.Fatalf("os.execute('exit 0') = %v, err %v; want true \"exit\" 0", rets, err)
+	}
+	if code, _ := ToNumber(rets[2]); code != 0 {
+		t.Fatalf("os.execute('exit 0') code = %v, want 0", rets[2])
+	}
+
+	// Failure: nil, "exit", the code.
+	rets, err = osTestExecute(t, e, String("exit 3"))
+	if err != nil || !rets[0].IsNil() || ToString(rets[1]) != "exit" {
+		t.Fatalf("os.execute('exit 3') = %v, err %v; want nil \"exit\" 3", rets, err)
+	}
+	if code, _ := ToNumber(rets[2]); code != 3 {
+		t.Fatalf("os.execute('exit 3') code = %v, want 3", rets[2])
+	}
+
+	// A bad argument type raises.
+	if _, err = osTestExecute(t, e, True); err == nil ||
+		!strings.Contains(err.Error(), "string expected, got boolean") {
+		t.Fatalf("os.execute(true) err = %v, want a bad argument error", err)
+	}
+}
+
+func TestOSExecuteSignal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell commands")
+	}
+	e := NewWithLibraries(installOS)
+	// The shell kills itself: the reported cause is a signal, not an exit.
+	rets, err := osTestExecute(t, e, String("kill -9 $$"))
+	if err != nil || !rets[0].IsNil() || ToString(rets[1]) != "signal" {
+		t.Fatalf("os.execute('kill -9 $$') = %v, err %v; want nil \"signal\" 9", rets, err)
+	}
+	if sig, _ := ToNumber(rets[2]); sig != 9 {
+		t.Fatalf("signal = %v, want 9 (SIGKILL)", rets[2])
 	}
 }
 

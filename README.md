@@ -255,7 +255,8 @@ env.Set("http", lug.Nil) // this environment cannot make requests
 The file-touching parts of the standard library are opt-out the same way:
 remove `io` and `os` entirely, or strip single functions from their tables
 (`os.exit` terminates the process; see `EnvOptions.ExitHook` below for a
-controlled replacement).
+controlled replacement). `os.execute` and `io.popen` run shell commands, so a
+host that must keep a script off the system strips them the same way.
 
 ### `json`
 
@@ -354,6 +355,39 @@ An unnamed event is `"message"`.
 `examples/http` runs all of this against a local server the host starts, so it
 works offline: `go run ./examples/http`.
 
+#### `http.serve`
+
+`http.serve` binds a local port so a script can receive what it sent a browser
+out to fetch — an OAuth callback on `http://localhost:<port>/...` — or wait for
+a webhook delivery:
+
+```lua
+local srv = http.serve{ host = "127.0.0.1", port = 1455 }
+print("open http://localhost:" .. srv.port .. "/auth/callback")
+
+local req, err = srv:next(300)          -- wait up to 5 minutes for one request
+if req then
+  -- req.method, req.path, req.query (decoded), req.headers (lowercased
+  -- names, looked up case-insensitively), req.body, req.remote_addr
+  srv:reply(req, "<h1>Signed in</h1>")  -- a body string is a 200 HTML page
+end
+srv:close()
+```
+
+- `options`: `host` (default `127.0.0.1`) and `port` (default `0`, the OS
+  picks one and `srv.port` carries the real number).
+- `srv:next([timeout])` blocks until one request arrives and returns it, or
+  returns `nil` plus a reason — `"timeout"`, `"closed"` after `srv:close()`,
+  or `"canceled"` when the environment's context is cancelled. Requests arrive
+  one at a time: the next one queues until the script takes it.
+- `srv:reply(req, response)` answers the request; the response is a body
+  string (200, HTML) or a table `{ status, headers, body }`. It returns
+  `true` once the response was written, or `nil` plus a reason
+  (`"request already answered"`, `"client closed the connection"`). Reply
+  before taking the next request, so keep-alive connections stay ordered.
+- `srv:close()` stops accepting and releases the connections; it is fine to
+  call twice.
+
 ### `base64` and `url`
 
 | Function | Does |
@@ -427,12 +461,12 @@ Standard library: `print`, `type`, `tostring`, `tonumber`, `error`, `pcall`,
 `loadfile`, `dofile`; `string` (including a full pattern matcher, `format`
 and the binary `string.pack`/`string.unpack`/`string.packsize`), `table`,
 `math`, `os` (time/date/clock/difftime/getenv plus `remove`, `rename`,
-`tmpname`, `exit`), `io` (`open`, file handles with `read`, `write`, `lines`,
-`seek`, `flush`, `close`, and `io.lines`, `io.read`, `io.write`, `io.input`,
-`io.output`, `io.tmpfile`), `coroutine`, `utf8` (`char`, `codepoint`, `len`,
-`offset`, `charpattern`, with Lua's 1-6 byte sequence widths), and
-`debug.traceback`; plus `json`, `http`, `base64`, `url`, `crypto`, `hex`,
-`time` and `pkg` (the package manager).
+`tmpname`, `exit` and `execute`), `io` (`open`, file handles with `read`,
+`write`, `lines`, `seek`, `flush`, `close`, and `io.lines`, `io.read`,
+`io.write`, `io.input`, `io.output`, `io.tmpfile`, `io.popen`), `coroutine`,
+`utf8` (`char`, `codepoint`, `len`, `offset`, `charpattern`, with Lua's 1-6
+byte sequence widths), and `debug.traceback`; plus `json`, `http`, `base64`,
+`url`, `crypto`, `hex`, `time` and `pkg` (the package manager).
 
 `debug.traceback([message [, level]])` reports the running call chain —
 function names, the chunk they came from and the line of each call — which is
@@ -541,7 +575,11 @@ creates a GitHub Release with generated notes.
 - A running Lua call cannot be interrupted: the `http` library and `time.sleep`
   follow the environment's context, but a pure Lua loop runs until it returns.
 - File handles have no finalizers: a script that opens files must close them
-  (the `io.lines` iterator closes its file at the end of input).
+  (the `io.lines` iterator closes its file at the end of input). An
+  `io.popen` handle nobody closes leaves its child running until the
+  environment's context ends, which kills it. Cancelling kills only the
+  shell itself, so a child it spawned in the background outlives the
+  cancellation, like `system()` in C.
 - The package manager installs pure-Lua packages only; rocks with C modules
   or `make`/`cmake` backends are refused.
 - `string.pack`/`string.unpack` accept integer widths of 1-8 bytes, since wider
