@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -17,6 +18,12 @@ func TestTryCallScalar(t *testing.T) {
 		{"int1", func(a int) int { return a * 2 }, []Value{Number(4)}, Number(8)},
 		{"string1", func(s string) string { return s + "!" }, []Value{Number(12)}, String("12!")},
 		{"bool2", func(a, b bool) bool { return a && b }, []Value{True, False}, False},
+		{"value", func(a Value) Value { return a }, []Value{True, False}, True},
+		{"values", func(a, b Value) Value { return b }, []Value{True}, Nil},
+		{"valueError", func(a Value) (Value, error) { return a, nil }, []Value{True}, True},
+		{"valuesError", func(a, b Value) (Value, error) { return b, nil }, []Value{False, True}, True},
+		{"floatError", func(a float64) (float64, error) { return a, nil }, []Value{String("3")}, Number(3)},
+		{"floatsError", func(a, b float64) (float64, error) { return a + b, nil }, []Value{Number(2), String("3")}, Number(5)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -38,9 +45,14 @@ func TestTryCallScalar(t *testing.T) {
 }
 
 func TestTryCallScalarFallbackAndErrors(t *testing.T) {
-	fn := WrapFunc(func(a, b float64) (float64, error) { return a + b, nil })
-	if _, ok := TryCallScalar(nil, fn, 2, Number(1), Number(2)); ok {
-		t.Fatal("error-returning function unexpectedly used scalar path")
+	fn := WrapFunc(func(a, b float64) (float64, error) { return 0, errors.New("bad input") })
+	failure := Protect(func() { TryCallScalar(nil, fn, 2, Number(1), Number(2)) })
+	if failure == nil || failure.Error() != "bad input" {
+		t.Fatalf("expected Lua error, got %v", failure)
+	}
+	pair := WrapFunc(func(a float64) (float64, float64) { return a, a })
+	if _, ok := TryCallScalar(nil, pair, 1, Number(1), Nil); ok {
+		t.Fatal("multi-result function unexpectedly used scalar path")
 	}
 	unsupported := WrapFunc(func(a []int) int { return len(a) })
 	if _, ok := TryCallScalar(nil, unsupported, 1, Nil, Nil); ok {

@@ -33,8 +33,30 @@ func scalarClosure(name string, arity int, f func(Value, Value) Value) Value {
 	return v
 }
 
+// Match callReflect: a final error is raised, never a second Lua result.
+func checkedResult[T any](v T, err error) T {
+	if err != nil {
+		ErrorString(err.Error())
+	}
+	return v
+}
+
 func fastReflectFunc(fn any, name string) Value {
 	switch f := fn.(type) {
+	case func(Value) Value:
+		return scalarClosure(name, 1, func(a, _ Value) Value { return f(a) })
+	case func(Value, Value) Value:
+		return scalarClosure(name, 2, f)
+	case func(Value) (Value, error):
+		return scalarClosure(name, 1, func(a, _ Value) Value { return checkedResult(f(a)) })
+	case func(Value, Value) (Value, error):
+		return scalarClosure(name, 2, func(a, b Value) Value { return checkedResult(f(a, b)) })
+	case func(float64) (float64, error):
+		return scalarClosure(name, 1, func(a, _ Value) Value { return Number(checkedResult(f(fastFloat(a, 0)))) })
+	case func(float64, float64) (float64, error):
+		return scalarClosure(name, 2, func(a, b Value) Value {
+			return Number(checkedResult(f(fastFloat(a, 0), fastFloat(b, 1))))
+		})
 	case func(float64, float64) float64:
 		return scalarClosure(name, 2, func(a, b Value) Value { return Number(f(fastFloat(a, 0), fastFloat(b, 1))) })
 	case func(float64) float64:

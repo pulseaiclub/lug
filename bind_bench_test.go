@@ -7,9 +7,21 @@ import (
 )
 
 func BenchmarkGoBind(b *testing.B) {
+	benchAdd(b, func(a, b float64) float64 { return a + b })
+}
+
+func BenchmarkGoBindValue(b *testing.B) {
+	benchAdd(b, func(a, b lug.Value) lug.Value { return lug.Number(a.Num() + b.Num()) })
+}
+
+func BenchmarkGoBindError(b *testing.B) {
+	benchAdd(b, func(a, b float64) (float64, error) { return a + b, nil })
+}
+
+func benchAdd(b *testing.B, add any) {
 	env := lug.NewCore()
 	defer env.Close()
-	lug.Bind(env, "add", func(a, b float64) float64 { return a + b })
+	lug.Bind(env, "add", add)
 	s, err := lug.Compile(`
 		local sum = 0
 		for i = 1, 10000 do sum = add(sum, i) end
