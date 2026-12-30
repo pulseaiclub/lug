@@ -49,8 +49,11 @@ import (
 	"github.com/pulseaiclub/lug"
 )
 
+type Player struct{ HP float64 }
+
 func main() {
-	env := lug.New()                                  // globals + standard library
+	env := lug.New() // globals + standard library
+	defer env.Close()
 
 	lug.Bind(env, "damage", func(n float64) {        // any Go function
 		fmt.Println("taking", n, "damage")
@@ -58,12 +61,15 @@ func main() {
 	lug.Expose(env, "player", &Player{HP: 100})      // any Go value
 
 	rets, err := lug.DoString(env, `
-		damage(25)
-		player.HP = player.HP - 25
+		local damage: (number) -> () = damage
+		local hp: number = player.HP
+		local amount = 25 -- inferred number
+		damage(amount)
+		player.HP = hp - amount
 		return "done", player.HP
 	`)
 	if err != nil {
-		log.Fatal(err) // a syntax error or an uncaught Lua error
+		log.Fatal(err) // syntax, type or runtime error
 	}
 
 	fmt.Println(lug.Get[string](rets, 0), lug.Get[float64](rets, 1))
@@ -75,10 +81,11 @@ see each other's globals.
 
 ## Type annotations
 
-Scripts can carry Luau-style type annotations. The default `Compile` path
-checks them before lowering to the VM, and returns a `TypedCompileError` when
-analysis finds a mismatch. Use `CheckString` or `CheckFile` to inspect
-diagnostics without compiling or running a script:
+**Type inference and checking run by default. Writing annotations is optional.**
+Use annotations for function signatures, Go inputs and module interfaces.
+Let lug infer locals from literals, expressions and known return types.
+`Compile` returns a `TypedCompileError` on a mismatch before the script runs.
+Use `CheckString` or `CheckFile` to inspect diagnostics without executing code:
 
 ```go
 errs, err := lug.CheckString(src, "plugin.lua")
@@ -104,8 +111,12 @@ type Handler<T = string> = (T) -> boolean
 type Tree = { value: number, children: { Tree } }  -- recursive aliases work
 
 local function dist(a: Point, b: Point): number
-	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+	local dx, dy = a.x - b.x, a.y - b.y -- both inferred as number
+	return math.sqrt(dx * dx + dy * dy)
 end
+
+local distance = dist({x = 0, y = 0}, {x = 3, y = 4}) -- inferred number
+-- distance = "far" -- compile error, even without an annotation
 
 local m: "read" | "write" = "read"
 local leaf: Tree = { value = 1, children = {} }
@@ -145,7 +156,7 @@ lug.Bind(env, "sum", func(xs []float64) float64 { ... })
 lug.Expose(env, "player", &Player{HP: 100})
 
 // Run code from a string, or from a file.
-rets, err := lug.DoString(env, `return player.HP`)
+rets, err := lug.DoString(env, `local hp: number = player.HP; return hp`)
 rets, err = lug.DoFile(env, "scripts/init.lua")
 ```
 
@@ -192,11 +203,12 @@ Importing `lug` installs the typed VM loader for `load`, `loadfile`, `dofile`
 and `require`:
 
 ```lua
-local chunk = load("return 6 * 7")     -- nil, message on a syntax error
+local chunk, err = load("local n: number = 6; return n * 7")
+if not chunk then error(err) end       -- syntax or type error
 print(chunk())                          --> 42
 print(dofile("scripts/other.lua"))      -- runs a file, returns its results
 print(loadfile("scripts/other.lua"))    -- compiles, does not run
-local other = require("scripts.other") -- loads scripts/other.lua once
+local other: { run: () -> () } = require("scripts.other") -- loads once
 ```
 
 `require(name)` walks `package.searchers`: the `package.preload` table first,
@@ -217,7 +229,8 @@ pkg.add{ url = "git+https://example.com/repo.git", branch = "main" }
 pkg.add{ url = "https://example.com/lib-1.2.zip" }        -- zip / tar.gz
 pkg.add{ url = "/home/you/work/my-plugin", tag = "v1.0.0" } -- dev loop
 
-local plugin = require("my-plugin")   -- requireable on the very next line
+local plugin: { greet: (string) -> string } = require("my-plugin")
+print(plugin.greet("lug"))
 ```
 
 A package is a repository with a rockspec at its root (name, version,
@@ -246,7 +259,7 @@ with a `lug.lock` beside it recording exact versions, sources, hashes and
 dependency edges — reproducible, and the basis for pruning:
 
 ```lua
-pkg.list()                       -- { myplugin = "1.0.0-1" }
+local installed: { [string]: string } = pkg.list() -- { myplugin = "1.0.0-1" }
 pkg.remove("myplugin")           -- refuses while another package needs it
 pkg.root("/path/to/tree")        -- default <cwd>/.lug
 pkg.path()                       -- rebuild package.path from the tree
@@ -269,13 +282,13 @@ env.Set("pkg", lug.Nil) // this environment cannot install packages
 ```lua
 -- lib/mathx.lua
 local M = {}
-function M.add(a, b) return a + b end
+function M.add(a: number, b: number): number return a + b end
 return M
 ```
 
 ```lua
 package.path = "./lib/?.lua;" .. package.path
-local mathx = require("mathx")
+local mathx: { add: (number, number) -> number } = require("mathx")
 return mathx.add(20, 22)
 ```
 
@@ -322,7 +335,7 @@ host that must keep a script off the system strips them the same way.
 ```lua
 local text = json.encode{ model = "gpt", stream = true, tools = json.array() }
 -- {"model":"gpt","stream":true,"tools":[]}
-local payload = json.decode(text)
+local payload: { model: string, stream: boolean, tools: {string} } = json.decode(text)
 print(payload.model, payload.stream)
 ```
 
@@ -343,14 +356,15 @@ print(payload.model, payload.stream)
 `http.request` performs a buffered request and returns the response as a table:
 
 ```lua
-local res = http.request{
+type Response = { status: number, status_text: string, body: string }
+local res: Response = http.request{
   url = "https://api.example.com/v1/chat/completions",
   headers = { Authorization = "Bearer " .. key },
   json = { model = "m", stream = false, messages = messages },
   timeout = 30,
 }
 if res.status ~= 200 then error(res.status_text .. ": " .. res.body) end
-local reply = json.decode(res.body)
+local reply: { choices: {any} } = json.decode(res.body)
 ```
 
 - `options`: `url` (required); `method` (default `GET`, or `POST` once a body is
@@ -367,10 +381,12 @@ local reply = json.decode(res.body)
 model output:
 
 ```lua
+type Event = { event: string, data: string, id: string? }
+type Choice = { delta: { content: string? } }
 local res = http.open{ url = url, headers = headers, json = body }
-for event in res:sse() do
+for event: Event in res:sse() do
   if event.data == "[DONE]" then break end
-  local chunk = json.decode(event.data)
+  local chunk: { choices: {Choice} } = json.decode(event.data)
   emit{ content = chunk.choices[1].delta.content }
 end
 res:close() -- an early break releases the connection
@@ -396,10 +412,11 @@ status and content type, and calls `on_event` for every event until the stream
 ends or the callback returns `false`:
 
 ```lua
-http.sse({ url = url, headers = headers, json = body }, function(event)
+type Event = { event: string, data: string, id: string? }
+http.sse({ url = url, headers = headers, json = body }, function(event: Event): boolean
   if event.data == "[DONE]" then return false end
-  local chunk = json.decode(event.data)
-  ...
+  local chunk: { choices: {any} } = json.decode(event.data)
+  emit(chunk)
   return true
 end)
 ```
@@ -424,7 +441,8 @@ a webhook delivery:
 local srv = http.serve{ host = "127.0.0.1", port = 1455 }
 print("open http://localhost:" .. srv.port .. "/auth/callback")
 
-local req, err = srv:next(300)          -- wait up to 5 minutes for one request
+type Request = { method: string, path: string, body: string }
+local req: Request?, err: string? = srv:next(300) -- wait up to 5 minutes
 if req then
   -- req.method, req.path, req.query (decoded), req.headers (lowercased
   -- names, looked up case-insensitively), req.body, req.remote_addr

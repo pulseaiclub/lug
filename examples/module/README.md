@@ -13,3 +13,7 @@ repository root, then loads:
 
 Each module returns a table. `require` returns and caches that table in
 `package.loaded` for the current environment.
+
+lug checks each module separately. `main.lua` gives the result of `require`
+a local signature (`MathX`), so lug checks the arguments of `mathx.add` and
+infers its numeric result even though the module is loaded at runtime.

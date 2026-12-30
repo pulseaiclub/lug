@@ -66,7 +66,8 @@ The tag pins the install: consumers get exactly that snapshot.
 
 ```lua
 pkg.add{ url = "github:you/my-plugin", tag = "v1.0.0" }
-local plugin = require("my-plugin")
+local plugin: { greet: (string) -> string } = require("my-plugin")
+print(plugin.greet("lug"))
 ```
 
 One line declares it, the next uses it; dependencies resolve with it.

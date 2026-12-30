@@ -1,7 +1,7 @@
-local counted = 0
-function on_tick(dt)
+local counted: number = 0
+function on_tick(dt: number): ()
 	counted = counted + dt
 end
-function on_unload()
+function on_unload(): ()
 	print("counter: total " .. counted)
 end

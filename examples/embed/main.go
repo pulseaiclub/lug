@@ -38,7 +38,7 @@ func main() {
 		env.Set("name", lug.ValueOf(name))
 
 		// Compiling and running are two steps: parse once, run as often as
-		// you like. A syntax error here is reported, not fatal.
+		// you like. Syntax and type errors skip only the affected plugin.
 		prog, err := lug.CompileFile(path)
 		if err != nil {
 			fmt.Printf("skip %s: %v\n", name, err)

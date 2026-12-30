@@ -112,7 +112,8 @@ build = {
 }
 `
 
-const templateInit = `local config = require("%[1]s.config")
+const templateInit = `type Config = { greeting: string, punctuation: string, debug: boolean }
+local config: Config = require("%[1]s.config")
 
 local M = {}
 
@@ -120,14 +121,14 @@ local M = {}
 -- separate module so hosts can override it before loading.
 M.config = config
 
-function M.greet(who)
+function M.greet(who: string): string
 	return config.greeting .. ", " .. who .. config.punctuation
 end
 
 return M
 `
 
-const templateConfig = `local M = {
+const templateConfig = `local M: { greeting: string, punctuation: string, debug: boolean } = {
 	greeting = "hello",
 	punctuation = "!",
 	debug = false,
@@ -141,7 +142,8 @@ const templateReadme = `# %[1]s
 A plugin for hosts embedding lug. Install it from this repository:
 
 	pkg.add{ url = "github:you/%[1]s", tag = "v1.0.0" }
-	local plugin = require("%[1]s")
+	local plugin: { greet: (string) -> string } = require("%[1]s")
+	print(plugin.greet("lug"))
 
 Requires the git binary on the consumer side (local paths and archive
 URLs work too).
@@ -294,13 +296,16 @@ func consume(url, tag, name, tree string) error {
 
 const consumerLua = `
 -- Another project, needing this one plugin: one add, one require.
-pkg.root(demo_root)
-pkg.add{ url = plugin_url, tag = plugin_tag }
+local root: string, name: string = demo_root, plugin_name
+local source: { url: string, tag: string } = { url = plugin_url, tag = plugin_tag }
+pkg.root(root)
+pkg.add(source)
 
-local plugin = require(plugin_name)
+type Plugin = { greet: (string) -> string, config: { debug: boolean } }
+local plugin: Plugin = require(name)
 print("greeting: " .. plugin.greet("lug"))
 print("config.debug: " .. tostring(plugin.config.debug))
-for name, version in pairs(pkg.list()) do
+for name: string, version: string in pairs(pkg.list()) do
 	print("installed: " .. name .. " " .. version)
 end
 print("ok")

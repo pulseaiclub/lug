@@ -16,6 +16,7 @@ const src = `
 type Point = { x: number, y: number }
 
 local function dist(a: Point, b: Point): number
+	-- Both differences are inferred as number from the Point fields.
 	local dx = a.x - b.x
 	local dy = a.y - b.y
 	return math.sqrt(dx * dx + dy * dy)
@@ -28,9 +29,10 @@ print(dist(origin, { x = 3, y = "4" }))
 local count = 1
 count = "two"
 
--- Unspecified host globals remain dynamic.
-local anything = unknownLibrary.value()
-anything:whatever(anything)
+-- Give a dynamic Go binding a signature so its calls can be checked too.
+local lookup: (string) -> number = host_lookup
+local price = lookup("book") -- inferred number
+print(price * 2)
 `
 
 func main() {
