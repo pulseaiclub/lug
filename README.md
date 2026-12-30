@@ -2,15 +2,17 @@
 
 [![ci](https://github.com/pulseaiclub/lug/actions/workflows/ci.yml/badge.svg)](https://github.com/pulseaiclub/lug/actions/workflows/ci.yml)
 
-Lua as a **Go library**. Import it, hand it a script, run it: source is parsed
-and interpreted at run time, so there is no build step, no generated code and no
-Go toolchain in the loop. lug is not a command and ships no binary — the API is
-the product.
+Lua as a **Go library**. Import it, hand it a script, run it: source is parsed,
+type-checked, lowered to IR and executed by a VM at run time. There is no
+build step, generated code or Go toolchain in the loop. lug is not a command
+and ships no binary — the API is the product.
 
 - **Lua 5.4 syntax** — closures, metatables, varargs, coroutines, `goto`,
   integer division, bitwise operators, `<const>` attributes.
+- **Luau-style types** — static checking and primitive inference by default,
+  with `any` for dynamic boundaries.
 - **Typed Go interop** — bind any Go function, expose any Go value; fields and
-  methods stay reachable from Lua. Reflection happens once at bind time.
+  methods stay reachable from Lua. Common scalar signatures bypass reflection.
 - **Embedding** — run Lua directly inside the Go process, with one environment
   per script and explicit host APIs exposed through `Bind` and `Expose`.
 - **Zero dependencies** — standard library only.
@@ -71,6 +73,63 @@ func main() {
 `lug.New()` is one environment. Use a new one per script when scripts must not
 see each other's globals.
 
+## Type annotations
+
+Scripts can carry Luau-style type annotations. The default `Compile` path
+checks them before lowering to the VM, and returns a `TypedCompileError` when
+analysis finds a mismatch. Use `CheckString` or `CheckFile` to inspect
+diagnostics without compiling or running a script:
+
+```go
+errs, err := lug.CheckString(src, "plugin.lua")
+if err != nil {
+	return err // a syntax error, not a type error
+}
+for _, e := range errs {
+	fmt.Printf("plugin.lua:%d: %s\n", e.Line, e.Msg)
+}
+```
+
+The surface follows Luau: annotations on locals, parameters, returns and
+loop variables; `type` / `export type` aliases with generic parameters and
+defaults; unions `A | B`, optionals `T?`, intersections `A & B`; tables as
+records `{ x: number }`, dictionaries `{ [string]: number }` or arrays
+`{ number }`; function types `(number, string?) -> boolean` with varargs
+`...number`; singletons `"get" | "set"`; `typeof(expr)`; and generic
+functions `<T>(T) -> T`, instantiated at each call.
+
+```lua
+type Point = { x: number, y: number }
+type Handler<T = string> = (T) -> boolean
+type Tree = { value: number, children: { Tree } }  -- recursive aliases work
+
+local function dist(a: Point, b: Point): number
+	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+end
+
+local m: "read" | "write" = "read"
+local leaf: Tree = { value = 1, children = {} }
+```
+
+`Compile`, `DoString`, `DoFile` and the default Lua loader all check types.
+A local initialized with a known number, string or boolean keeps that type:
+`local n = 1; n = "two"` is a compile error. Write `local n: number? = 1`
+to permit `nil`, or use `any` for intentionally dynamic code. An uninitialized
+`local n: number` reads as `number?` until assigned. Standard-library calls
+are checked against known signatures. Use `CompileUnchecked` to run legacy
+Lua through the AST interpreter without these checks.
+
+Go globals are resolved at execution time. To check calls to a host function,
+introduce a local signature, e.g. `local add: (number, number) -> number = hostAdd`.
+The VM checks outer value kinds on typed local stores, known record field
+accesses and annotated Lua function arguments and results, including calls
+from Go. These errors are catchable with `pcall`. Importing a table does not
+validate its contents recursively. Function signatures, singleton values and
+generic constraints are checked statically, not at runtime.
+
+A compiled script checks through the same pass: `s.TypeCheck()`. Run
+`go run ./examples/types` to see the checker report on an annotated script.
+
 ## Embedding API
 
 ```go
@@ -93,7 +152,7 @@ rets, err = lug.DoFile(env, "scripts/init.lua")
 Compile once, run often — from any number of goroutines:
 
 ```go
-s, err := lug.CompileFile("scripts/init.lua") // syntax error at compile time
+s, err := lug.CompileFile("scripts/init.lua") // syntax or type error at compile time
 if err != nil {
 	return err
 }
@@ -129,8 +188,8 @@ may take any number of parameters of any types, and Go's type sets cannot expres
 
 ## Loading scripts and modules from Lua
 
-Importing `lug` links the interpreter, which installs `load`, `loadfile`,
-`dofile` and `require`:
+Importing `lug` installs the typed VM loader for `load`, `loadfile`, `dofile`
+and `require`:
 
 ```lua
 local chunk = load("return 6 * 7")     -- nil, message on a syntax error
@@ -481,37 +540,41 @@ library in a directory the host creates and deletes (`go run
 ### Numbers
 
 Numbers are `float64` only, like Lua 5.1: `1/2` is `0.5`, `1//2` is `0.0`, and
-`//`/`%`/bitwise operators follow Lua 5.4's float semantics. `string`↔`number`
-coercion follows 5.4 (`"10" + 5` is `15`).
+`//`/`%`/bitwise operators follow Lua 5.4's float semantics. Statically known
+strings are not numbers: use `tonumber` for explicit conversion. Dynamic
+operands and unchecked scripts retain Lua's runtime coercion.
 
 ## Performance
 
-Measured on an Apple M3, compared with gopher-lua v1.1.2 (a bytecode VM) doing
-the same work:
+Compile once and reuse the script. The VM specializes numeric arithmetic,
+keeps uncaptured locals in registers and allocates separate cells for captured
+bindings. A fixed-arity call to a bound function such as `func(float64,
+float64) float64` can pass arguments and a single result without slices.
+Calls still resolve the current value, so rebinding works across runs.
+Other Go signatures use the general reflection bridge.
 
-| Workload | lug | gopher-lua |
-|---|---|---|
-| `fib(24)` (75k calls) | 28 ms | 8.5 ms |
-| 100k numeric loop with `%` | 4.8 ms | 8.6 ms |
+Measure execution separately from compilation:
 
-Arithmetic-heavy code is faster than a bytecode VM, because there is no
-per-instruction dispatch table to walk. Call-heavy code is slower, because every
-Lua call goes through the `Fn(env, []Value) []Value` ABI and allocates its
-argument and result slices — the price of a uniform ABI that lets Go functions,
-coroutines and `pcall` share one calling convention.
-
-Run them yourself: `go test ./internal/interp -bench . -run xxx`.
+```sh
+go test ./internal/interp -run '^$' -bench . -benchmem  # AST vs VM
+go test . -run '^$' -bench GoBind -benchmem             # 10k bound calls
+```
 
 ## Layout
 
 ```
 lug.go                 public embedding API (Bind, Expose, ValueOf, CallErr, ...)
+check.go               public type-checking API (CheckString, CheckFile, Script.TypeCheck)
 script.go              Compile / CompileFile / DoString / DoFile
 generic.go             As / Get / Run1 / Slice / TableOf / Userdata helpers
 internal/lexer         Lua 5.4 lexer
 internal/ast           surface AST
 internal/parser        recursive-descent parser with precedence climbing
-internal/interp        the interpreter: AST -> values
+internal/types         the Luau-style type system (annotations, aliases, checker)
+internal/compile       checked AST to typed register instructions
+internal/ir            immutable instructions and function prototypes
+internal/vm            register VM and runtime type guards
+internal/interp        the unchecked AST interpreter oracle
 internal/pkgmgr        the package manager engine (registry, resolver, install tree)
 runtime/               values, tables, closures, metatables, stdlib, coroutines
 examples/embed         run-time plugin host with per-script environments
@@ -521,14 +584,17 @@ examples/http          the http library against a local server
 examples/publish-plugin  scaffold, publish (git + tag) and consume a plugin
 examples/stdlib        tour of the new standard-library pieces
 examples/files         the io library's file handles in a scratch directory
+examples/types         the type checker reporting on an annotated script
 examples/webhook       HMAC-SHA256 verification with crypto, hex and time
 ```
 
 Only the root package, `runtime` and the `examples` are public API; everything
-under `internal/` may change without notice. The interpreter and the runtime are
-separate on purpose: the runtime knows nothing about the AST, and the interpreter
-only uses the exported runtime API. A `Script` is just an `Fn`, which is why
-interpreted functions, Go functions and library functions are interchangeable.
+under `internal/` may change without notice. The VM, unchecked AST interpreter
+and runtime are separate on purpose: the runtime knows nothing about the AST,
+and both execution paths use the same exported runtime API. A `Script` is just
+an `Fn`, which is why Lua functions, Go functions and library functions are
+interchangeable. `CompileUnchecked` is an explicit compatibility route for the
+AST oracle; it is not used by default compilation or runtime loading.
 
 ## Testing
 
@@ -571,6 +637,9 @@ creates a GitHub Release with generated notes.
 - `load` accepts string chunks only, not reader functions.
 - Error messages carry no line numbers; `debug.traceback` names functions and
   call lines instead.
+- Type checking sees one file at a time: `require`d modules are `any`, and
+  refinements like narrowing `if x then` are not applied. Metatables make
+  operators on tables legal, so they stay unchecked.
 - No `_ENV`/`setfenv` rebinding.
 - A running Lua call cannot be interrupted: the `http` library and `time.sleep`
   follow the environment's context, but a pure Lua loop runs until it returns.

@@ -8,8 +8,10 @@ type Fn func(env *Env, args []Value) []Value
 
 // Closure is a callable Lua value.
 type Closure struct {
-	Fn   Fn
-	Name string // for debug messages
+	Fn     Fn
+	Name   string                 // for debug messages
+	scalar func(a, b Value) Value // optional direct Go adapter, without slice allocation
+	arity  int
 }
 
 // NewClosure wraps fn into a callable Value.

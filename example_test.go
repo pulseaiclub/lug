@@ -100,3 +100,27 @@ func ExampleScript() {
 
 	// Output: 2 4 42
 }
+
+func ExampleScript_TypeCheck() {
+	// Type annotations are optional syntax. CheckString reports diagnostics
+	// without compiling or running the script; Compile uses them as a gate.
+	src := `
+type Point = { x: number, y: number }
+local function dist(a: Point, b: Point): number
+	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+end
+local origin: Point = { x = 0, y = 0 }
+print(dist(origin, { x = 3, y = "4" })) -- y must be a number
+local anything = unknownLibrary.value()
+anything:anything(anything)             -- host globals are dynamic
+`
+	errs, err := lug.CheckString(src, "example.lua")
+	if err != nil {
+		panic(err) // parse error
+	}
+	for _, e := range errs {
+		fmt.Printf("example.lua:%d: %s\n", e.Line, e.Msg)
+	}
+
+	// Output: example.lua:7: Type 'string' is not assignable to 'number' (string literal)
+}

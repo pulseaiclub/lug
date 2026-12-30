@@ -65,7 +65,8 @@ print(i, t[1], t[2])
 
 -- and/or return operands, comparison is structural-free
 print(nil or "fallback", false and "never", 1 and 2 or 3)
-print(1 == 1.0, "1" == 1, "10" + 5, "abc" .. 1)
+local ten: any = "10"
+print(1 == 1.0, "1" == 1, ten + 5, "abc" .. 1)
 
 -- closures share one upvalue
 local function counter()

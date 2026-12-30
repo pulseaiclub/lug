@@ -120,10 +120,14 @@ type MethodExpr struct {
 
 // FuncExpr is an anonymous function.
 type FuncExpr struct {
-	Line   int
-	Params []string
-	Vararg bool
-	Body   *Block
+	Line       int
+	Params     []string
+	Vararg     bool
+	Body       *Block
+	ParamAnno  []Type // annotations parallel to Params (nil entries allowed)
+	VarargAnno Type   // `...: T` after vararg, nil when absent
+	Rets       []Type // return annotations, nil when absent
+	RetVararg  Type   // `...T` variadic return, nil when absent
 }
 
 // Field is one entry of a table constructor; Key == nil means an array item.
@@ -178,11 +182,13 @@ func (*ParenExpr) exprNode()  {}
 // Statements
 // ---------------------------------------------------------------------------
 
-// LocalStmt is `local a, b = ...` (Vals may be empty).
+// LocalStmt is `local a, b = ...` (Vals may be empty). Annos, when non-empty,
+// holds one annotation per Name (nil entries for unannotated names).
 type LocalStmt struct {
 	Line  int
 	Names []string
 	Vals  []Expr
+	Annos []Type
 }
 
 // AssignStmt is `a, t[k] = ...`.
@@ -228,39 +234,52 @@ type IfStmt struct {
 
 // NumForStmt is `for i = init, limit [, step] do ... end`.
 type NumForStmt struct {
-	Line  int
-	Var   string
-	Init  Expr
-	Limit Expr
-	Step  Expr // nil means default step 1
-	Body  *Block
+	Line    int
+	Var     string
+	Init    Expr
+	Limit   Expr
+	Step    Expr // nil means default step 1
+	Body    *Block
+	VarAnno Type // annotation on the control variable, nil when absent
 }
 
-// GenForStmt is `for a, b in f, s, c do ... end`.
+// GenForStmt is `for a, b in f, s, c do ... end`. Annos, when non-empty,
+// holds one annotation per Name (nil entries allowed).
 type GenForStmt struct {
 	Line  int
 	Names []string
 	Exprs []Expr
 	Body  *Block
+	Annos []Type
 }
 
 // FuncStmt is `function a.b.c(...)` or `function a.b:c(...)`.
 type FuncStmt struct {
-	Line   int
-	Target Expr   // *NameExpr or *IndexExpr chain
-	Method string // method name for `function a:b()` (self is Params[0]); "" otherwise
-	Params []string
-	Vararg bool
-	Body   *Block
+	Line       int
+	Target     Expr   // *NameExpr or *IndexExpr chain
+	Method     string // method name for `function a:b()` (self is Params[0]); "" otherwise
+	Params     []string
+	Vararg     bool
+	Body       *Block
+	Generics   []TypeParam // declared type parameters, nil when absent
+	ParamAnno  []Type      // annotations parallel to Params (nil entries allowed)
+	VarargAnno Type        // `...: T` after vararg, nil when absent
+	Rets       []Type      // return annotations, nil when absent
+	RetVararg  Type        // `...T` variadic return, nil when absent
 }
 
 // LocalFuncStmt is `local function f(...)`.
 type LocalFuncStmt struct {
-	Line   int
-	Name   string
-	Params []string
-	Vararg bool
-	Body   *Block
+	Line       int
+	Name       string
+	Params     []string
+	Vararg     bool
+	Body       *Block
+	Generics   []TypeParam
+	ParamAnno  []Type
+	VarargAnno Type
+	Rets       []Type
+	RetVararg  Type
 }
 
 // ReturnStmt is `return ...` (Vals may be empty).

@@ -10,18 +10,19 @@ print(n)
 for i = 1, 3 do print(i / 2, i % 2, i ^ 3) end
 
 -- a local that is later assigned a non-number stays a Value
-local s = 1
+local s: any = 1
 print(s)
 s = "now a string"
 print(s)
 
 -- string coercion in arithmetic still works
 local v = 1
-v = v + "1"
+local text: any = "1"
+v = v + text
 print(v)
 
 -- a local that becomes nil still works
-local m = 1
+local m: number? = 1
 print(m)
 m = nil
 print(m)
