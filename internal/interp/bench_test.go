@@ -75,3 +75,11 @@ func BenchmarkFib(b *testing.B) {
 func BenchmarkLoop(b *testing.B) {
 	benchmarkPair(b, loopSrc, "=loop")
 }
+
+func BenchmarkLocalCall(b *testing.B) {
+	benchmarkPair(b, `
+		local function add(a: number, b: number): number return a + b end
+		local sum = 0
+		for i = 1, 10000 do sum = add(sum, i) end
+		return sum`, "=local-call")
+}

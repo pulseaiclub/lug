@@ -23,7 +23,6 @@ type state struct {
 	proto    *ir.Chunk
 	slots    []*cell
 	captures []*cell
-	args     []lg.Value
 }
 
 // Chunk returns a reusable runtime function adapter for c.
@@ -34,11 +33,13 @@ func Chunk(c *ir.Chunk) lg.Fn {
 		if env == nil {
 			env = lg.NewCore()
 		}
-		return invoke(c, env, args, nil, true)
+		return invoke(c, env, args, nil, true, nil)
 	}
 }
 
-func invoke(c *ir.Chunk, env *lg.Env, args []lg.Value, captures []*cell, top bool) []lg.Value {
+// A fixed call borrows space for one result from its caller. Host-facing
+// calls pass nil so their returned slices are always independently owned.
+func invoke(c *ir.Chunk, env *lg.Env, args []lg.Value, captures []*cell, top bool, dst *lg.Value) []lg.Value {
 	if env != nil {
 		env.CheckOpen()
 		n, depth := env.EnterDepthCounter()
@@ -56,7 +57,7 @@ func invoke(c *ir.Chunk, env *lg.Env, args []lg.Value, captures []*cell, top boo
 		}
 		defer env.PopFrameToken(tok)
 	}
-	s := &state{env: env, proto: c, captures: captures, args: args}
+	s := &state{env: env, proto: c, captures: captures}
 	// Keep the usual small frame on the Go stack. Captured values live
 	// separately, so escaping closures never pin an entire frame.
 	var regs [24]lg.Value
@@ -88,7 +89,11 @@ func invoke(c *ir.Chunk, env *lg.Env, args []lg.Value, captures []*cell, top boo
 			guard(c.ArgTail, args[i], c.Source, "argument", i+1)
 		}
 	}
-	out := execute(s, r, p)
+	pack, single := execute(s, r, p, args)
+	out := pack
+	if single >= 0 {
+		out = r[single : single+1]
+	}
 	for i, mask := range c.Returns {
 		guard(mask, lg.Arg(out, i), c.Source, "result", i+1)
 	}
@@ -97,7 +102,14 @@ func invoke(c *ir.Chunk, env *lg.Env, args []lg.Value, captures []*cell, top boo
 			guard(c.RetTail, out[i], c.Source, "result", i+1)
 		}
 	}
-	return out
+	if dst != nil {
+		*dst = lg.Pick(out, 0)
+		return nil
+	}
+	if single >= 0 {
+		return []lg.Value{r[single]}
+	}
+	return pack
 }
 
 func guard(mask ir.KindMask, v lg.Value, source, what string, index int) {
@@ -118,7 +130,19 @@ func guardError(mask ir.KindMask, v lg.Value, source, what string, index int) {
 func (s *state) local(i int) *cell   { return s.slots[i] }
 func (s *state) capture(i int) *cell { return s.captures[i] }
 
-func execute(s *state, r []lg.Value, packs [][]lg.Value) []lg.Value {
+func (cl *closure) fixedCall(env *lg.Env, n int, a, b lg.Value) lg.Value {
+	if env == nil {
+		env = cl.defEnv
+	}
+	args := [2]lg.Value{a, b}
+	var dst lg.Value
+	invoke(cl.proto, env, args[:n], cl.captures, false, &dst)
+	return dst
+}
+
+// Return either a multi-value pack or the index of a single result. Never
+// return a view of r: the register array belongs to the current stack frame.
+func execute(s *state, r []lg.Value, packs [][]lg.Value, args []lg.Value) ([]lg.Value, int) {
 	for pc := 0; pc < len(s.proto.Code); pc++ {
 		in := &s.proto.Code[pc]
 		switch in.Op {
@@ -204,14 +228,14 @@ func execute(s *state, r []lg.Value, packs [][]lg.Value) []lg.Value {
 				}
 			}
 			cl := &closure{proto: in.Proto, captures: cs, defEnv: s.env}
-			r[in.Dst] = lg.NewClosure(func(env *lg.Env, args []lg.Value) []lg.Value {
+			r[in.Dst] = lg.NewFixedClosure(func(env *lg.Env, args []lg.Value) []lg.Value {
 				if env == nil {
 					env = cl.defEnv
 				}
-				return invoke(cl.proto, env, args, cl.captures, false)
-			}, in.Proto.Name)
+				return invoke(cl.proto, env, args, cl.captures, false, nil)
+			}, in.Proto.Name, cl.fixedCall)
 		case ir.OpVararg:
-			packs[in.Dst] = append([]lg.Value(nil), lg.Tail(s.args, s.proto.Params)...)
+			packs[in.Dst] = append([]lg.Value(nil), lg.Tail(args, s.proto.Params)...)
 			r[in.Dst] = lg.Pick(packs[in.Dst], 0)
 		case ir.OpPack:
 			out := make([]lg.Value, 0, len(in.Args))
@@ -275,7 +299,7 @@ func execute(s *state, r []lg.Value, packs [][]lg.Value) []lg.Value {
 				if len(in.Args) == 2 {
 					b = r[in.Args[1]]
 				}
-				if v, ok := lg.TryCallScalar(s.env, r[in.A], len(in.Args), a, b); ok {
+				if v, ok := lg.TryCallFixed(s.env, r[in.A], len(in.Args), a, b, in.Expand); ok {
 					r[in.Dst] = v
 					if in.Expand {
 						packs[in.Dst] = []lg.Value{v}
@@ -292,13 +316,13 @@ func execute(s *state, r []lg.Value, packs [][]lg.Value) []lg.Value {
 			packs[in.Dst] = vals
 			r[in.Dst] = lg.Pick(vals, 0)
 		case ir.OpReturn:
-			if in.A < 0 {
-				return nil
+			if in.Expand {
+				return packs[in.A], -1
 			}
-			return packs[in.A]
+			return nil, in.A
 		}
 	}
-	return nil
+	return nil, -1
 }
 
 func unary(env *lg.Env, op int, v lg.Value) lg.Value {

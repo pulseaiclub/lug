@@ -60,6 +60,53 @@ func TestFunctionLiteralAndMethod(t *testing.T) {
 	}
 }
 
+func TestFixedCallResults(t *testing.T) {
+	got := runTyped(t, `
+		local function pair(a, ...) return a, ... end
+		local function first(a) return (pair(a, 9)) end
+		local function empty(x) end
+		local a, b = pair(1, 2)
+		local t = {pair(3, 4)}
+		return a, b, t[1], t[2], first(5), empty(6), pair(7, 8)
+	`)
+	if len(got) != 8 || !got[5].IsNil() {
+		t.Fatalf("result shape: %v", got)
+	}
+	for i, v := range got {
+		if i != 5 && v != lg.Int(int64(i+1)) {
+			t.Errorf("result %d = %v", i, v)
+		}
+	}
+}
+
+func TestLocalCallAllocations(t *testing.T) {
+	file, err := parser.Parse([]byte(`
+		local function add(a: number, b: number): number return a + b end
+		local total = 0
+		for i = 1, 1000 do total = add(total, i) end
+		return total`), "=local-call")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := compile.Compile(file, "=local-call")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn, env := Chunk(c), lg.NewCore()
+	defer env.Close()
+	allocs := testing.AllocsPerRun(10, func() {
+		out := fn(env, nil)
+		if len(out) != 1 || out[0].Num() != 500500 {
+			t.Fatalf("unexpected total: %v", out)
+		}
+	})
+	// Allow for chunk setup, the closure and the host result, but no
+	// argument or return allocations proportional to the iteration count.
+	if allocs > 20 {
+		t.Errorf("1000 local calls allocated %.0f times", allocs)
+	}
+}
+
 func TestClosureUsesDefinitionEnvForNilInvocation(t *testing.T) {
 	file, err := parser.Parse([]byte(`
 		return function() return string.upper(prefix .. "value") end

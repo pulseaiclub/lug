@@ -250,7 +250,7 @@ func httpSSE(env *Env, args []Value) []Value {
 	if cb.IsNil() {
 		cb = o.onEvent
 	}
-	if cb.Closure() == nil {
+	if cb.closure() == nil {
 		Errorf("http.sse: on_event must be a function (pass it as the second argument or as options.on_event)")
 	}
 	resp, body := openHTTPStream("http.sse", env, o)

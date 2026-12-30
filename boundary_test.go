@@ -25,6 +25,8 @@ func TestDynamicTypeGuards(t *testing.T) {
 		`local n: number = 0; local function update() n = bad() end; update()`,
 		`local function value(): number return bad() end; value()`,
 		`local function value(): (number, number) return 1, bad() end; value()`,
+		`local function value(x): (number, number) return x, bad() end; local n = value(1)`,
+		`local function value(x: number) return x end; local n = value((bad()))`,
 	} {
 		s, err := lug.Compile(src, "=guard")
 		if err != nil {
@@ -53,6 +55,38 @@ func TestHostCanReplaceGlobal(t *testing.T) {
 	out, err := lug.DoString(env, `g = 1; mutate(); local current = g; return current`)
 	if err != nil || len(out) != 1 || out[0].Str() != "host" {
 		t.Fatalf("global read: %v, %v", out, err)
+	}
+}
+
+func TestHostCanWrapClosure(t *testing.T) {
+	env := lug.NewCore()
+	defer env.Close()
+	out, err := lug.DoString(env, `return function(x) return x + 1 end`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lug.Bind(env, "bound", func(a lug.Value) lug.Value { return a })
+	caller, err := lug.Compile(`local x = f(1); return x, f(2)`, "=wrap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range []lug.Value{out[0], env.Get("bound")} {
+		env.Set("f", f)
+		got, err := caller.Run(env)
+		if err != nil || !slices.Equal(got, []lug.Value{lug.Int(int64(2 - i)), lug.Int(int64(3 - i))}) {
+			t.Fatalf("original call: %v, %v", got, err)
+		}
+		for _, results := range [][]lug.Value{nil, {lug.Number(99)}, {lug.Number(99), lug.True}} {
+			f.Closure().Fn = func(*lug.Env, []lug.Value) []lug.Value { return results }
+			first := lug.Nil
+			if len(results) > 0 {
+				first = results[0]
+			}
+			got, err = caller.Run(env)
+			if err != nil || !slices.Equal(got, append([]lug.Value{first}, results...)) {
+				t.Fatalf("host replacement returning %v: %v, %v", results, got, err)
+			}
+		}
 	}
 }
 

@@ -80,7 +80,7 @@ func (b *builder) finish(params int) {
 	b.chunk.Regs = b.next
 	b.chunk.Slots = b.nextSlot
 	b.chunk.Params = params
-	// Only construct result slices for scalar Go calls when an instruction
+	// Only request result slices for fixed calls when an instruction
 	// actually consumes multiple values (pack expansion, pick or table tail).
 	expanded := make([]bool, b.next)
 	for i := len(b.chunk.Code) - 1; i >= 0; i-- {
@@ -333,6 +333,14 @@ func (b *builder) stmt(s ast.Stmt) error {
 		b.breaks[len(b.breaks)-1] = append(b.breaks[len(b.breaks)-1], j)
 		return nil
 	case *ast.ReturnStmt:
+		if len(x.Vals) == 1 && !isMulti(x.Vals[0]) {
+			r, err := b.expr(x.Vals[0])
+			if err != nil {
+				return err
+			}
+			b.emit(ir.Instr{Op: ir.OpReturn, Line: x.Line, A: r})
+			return nil
+		}
 		p, err := b.list(x.Vals)
 		if err != nil {
 			return err

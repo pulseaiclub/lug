@@ -10,17 +10,7 @@ import "math"
 // n is the number of supplied arguments and must be 1 or 2. Fixed-arity
 // functions still receive Nil for missing arguments and ignore extra ones.
 func TryCallScalar(env *Env, fn Value, n int, a, b Value) (Value, bool) {
-	c := fn.Closure()
-	if c == nil || c.scalar == nil || (n != 1 && n != 2) {
-		return Nil, false
-	}
-	if env != nil {
-		env.CheckOpen()
-	}
-	if n < c.arity {
-		b = Nil
-	}
-	return c.scalar(a, b), true
+	return TryCallFixed(env, fn, n, a, b, true)
 }
 
 // Store the adapter on the closure, not in a global cache: rebinding a Go
@@ -29,7 +19,7 @@ func scalarClosure(name string, arity int, f func(Value, Value) Value) Value {
 	v := NewClosure(func(_ *Env, args []Value) []Value {
 		return []Value{f(Arg(args, 0), Arg(args, 1))}
 	}, name)
-	v.Closure().scalar, v.Closure().arity = f, arity
+	v.closure().scalar, v.closure().arity = f, arity
 	return v
 }
 

@@ -22,6 +22,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 // Kind is the type tag of a Value.
@@ -146,8 +147,18 @@ func (v Value) Table() *Table {
 	return nil
 }
 
-// Closure returns the closure, or nil if v is not a function.
+// Closure returns the mutable closure, or nil if v is not a function.
+// Access permanently disables the closure's specialized call paths so that
+// replacements of Fn take effect. For a type check use v.Kind() == KindFunction.
 func (v Value) Closure() *Closure {
+	c := v.closure()
+	if c != nil {
+		atomic.StoreUint32(&c.exposed, 1)
+	}
+	return c
+}
+
+func (v Value) closure() *Closure {
 	if v.kind == KindFunction {
 		return v.ptr.(*Closure)
 	}

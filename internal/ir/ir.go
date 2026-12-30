@@ -20,7 +20,7 @@ const (
 	OpUnary
 	OpBinary
 	OpCall
-	OpReturn
+	OpReturn // A is a register, a pack if Expand, or -1 for no values.
 	OpJump
 	OpJumpIfFalse
 	OpJumpIfTrue
@@ -78,7 +78,7 @@ type Instr struct {
 	Unary  int
 	Binary int
 	Args   []int
-	Pack   int // argument pack for OpCall, or return pack for OpReturn
+	Pack   int // argument pack for OpCall
 	Expand bool
 	Fields []TableField
 	Proto  *Chunk

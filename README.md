@@ -548,10 +548,16 @@ operands and unchecked scripts retain Lua's runtime coercion.
 
 Compile once and reuse the script. The VM specializes numeric arithmetic,
 keeps uncaptured locals in registers and allocates separate cells for captured
-bindings. A fixed-arity call to a bound function such as `func(float64,
-float64) float64` can pass arguments and a single result without slices.
-Calls still resolve the current value, so rebinding works across runs.
-Other Go signatures use the general reflection bridge.
+bindings. For one or two arguments and a single result, Lua closures can
+pass values on the Go stack. Calls that expand multiple results retain the
+normal Lua calling convention.
+
+`Bind` selects direct Go adapters for common signatures, including
+`func(Value, Value) Value` and `func(float64, float64) (float64, error)`.
+A non-nil error still raises a Lua error. Other signatures fall back to
+Go reflection. No FFI, cgo or native Lua installation is needed.
+Use `v.Type() == "function"` to inspect a callable. Accessing `v.Closure()`
+exposes a mutable `Fn` and permanently switches that closure to regular calls.
 
 Measure execution separately from compilation:
 

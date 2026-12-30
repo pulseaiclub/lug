@@ -120,7 +120,7 @@ func runSearchers(env *Env, pkg *Table, name string) Fn {
 		if searcher.IsNil() {
 			break
 		}
-		if searcher.Closure() == nil && MetaOf(searcher) == nil {
+		if searcher.closure() == nil && MetaOf(searcher) == nil {
 			Errorf("package.searchers[%d] is not callable", i)
 		}
 		rets := Call(env, searcher, []Value{String(name)})
@@ -129,10 +129,10 @@ func runSearchers(env *Env, pkg *Table, name string) Fn {
 			loader = rets[0]
 		}
 		if !loader.IsNil() {
-			if loader.Closure() == nil && MetaOf(loader) == nil {
+			if loader.closure() == nil && MetaOf(loader) == nil {
 				Errorf("package.searchers[%d] returned a non-callable loader for %q", i, name)
 			}
-			if c := loader.Closure(); c != nil {
+			if c := loader.closure(); c != nil {
 				return c.Fn
 			}
 			return func(e *Env, a []Value) []Value { return Call(e, loader, a) }
@@ -163,10 +163,10 @@ func preloadSearcher(env *Env, args []Value) []Value {
 	if candidate.IsNil() {
 		return []Value{Nil}
 	}
-	if candidate.Closure() == nil && MetaOf(candidate) == nil {
+	if candidate.closure() == nil && MetaOf(candidate) == nil {
 		Errorf("package.preload[%q] is not callable", name)
 	}
-	if c := candidate.Closure(); c != nil {
+	if c := candidate.closure(); c != nil {
 		return []Value{NewClosure(c.Fn, "package.preload[\""+name+"\"]")}
 	}
 	return []Value{candidate}
