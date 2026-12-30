@@ -156,7 +156,7 @@ func installTable(e *Env) {
 		t := tableArg("sort", args, 0)
 		var comp Value // nil: default comparison (LT)
 		if c := Arg(args, 1); !c.IsNil() {
-			if c.Closure() == nil {
+			if c.closure() == nil {
 				Errorf("bad argument #2 to 'sort' (function expected, got %s)", c.Type())
 			}
 			comp = c

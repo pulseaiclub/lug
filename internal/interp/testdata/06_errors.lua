@@ -12,9 +12,9 @@ print(pcall(function()
 end))
 
 -- runtime errors
-print(pcall(function() return nil + 1 end))
-print(pcall(function() local t = nil; return t.x end))
-print(pcall(function() return ("x")() end))
+print(pcall(function() local n: any = nil; return n + 1 end))
+print(pcall(function() local t: any = nil; return t.x end))
+print(pcall(function() local f: any = "x"; return f() end))
 print(pcall(function() local t = {}; return t:nosuch() end))
 
 -- error objects are preserved through pcall

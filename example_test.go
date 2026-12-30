@@ -15,7 +15,10 @@ func Example() {
 	env := lug.New()
 	lug.Bind(env, "greet", func(name string) string { return "hello, " + name })
 
-	rets, err := lug.DoString(env, `return greet("gopher")`)
+	rets, err := lug.DoString(env, `
+		local greet: (string) -> string = greet
+		return greet("gopher")
+	`)
 	if err != nil {
 		panic(err)
 	}
@@ -37,7 +40,8 @@ func ExampleBind() {
 	})
 
 	rets, err := lug.DoString(env, `
-		local ok, msg = pcall(divide, 1, 0)
+		local divide: (number, number) -> number = divide
+		local ok: boolean, msg: string = pcall(divide, 1, 0)
 		return string.format("%.2f %s %s", divide(9, 2), tostring(ok), msg)
 	`)
 	if err != nil {
@@ -69,8 +73,10 @@ func ExampleExpose() {
 	lug.Expose(env, "player", c)
 
 	if _, err := lug.DoString(env, `
-		player:Damage(30)
-		player.Name = player.Name .. "!"
+		local damage: number = 30
+		local name: string = player.Name
+		player:Damage(damage)
+		player.Name = name .. "!"
 	`); err != nil {
 		panic(err)
 	}
@@ -84,9 +90,9 @@ func ExampleScript() {
 	env := lug.New()
 
 	// Compile once; run as often as needed, from many goroutines.
-	s, err := lug.Compile(`local n = ...; return n * 2`, "double")
+	s, err := lug.Compile(`local n: number = ...; return n * 2`, "double")
 	if err != nil {
-		panic(err) // syntax error
+		panic(err) // syntax or type error
 	}
 
 	for _, n := range []float64{1, 2, 21} {
@@ -99,4 +105,30 @@ func ExampleScript() {
 	fmt.Println()
 
 	// Output: 2 4 42
+}
+
+func ExampleScript_TypeCheck() {
+	// Type annotations are optional syntax. CheckString reports diagnostics
+	// without compiling or running the script; Compile uses them as a gate.
+	src := `
+type Point = { x: number, y: number }
+local function dist(a: Point, b: Point): number
+	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+end
+local origin: Point = { x = 0, y = 0 }
+print(dist(origin, { x = 3, y = "4" })) -- y must be a number
+local distance = dist(origin, origin) -- inferred number
+distance = "far"
+`
+	errs, err := lug.CheckString(src, "example.lua")
+	if err != nil {
+		panic(err) // parse error
+	}
+	for _, e := range errs {
+		fmt.Printf("example.lua:%d: %s\n", e.Line, e.Msg)
+	}
+
+	// Output:
+	// example.lua:7: Type 'string' is not assignable to 'number' (string literal)
+	// example.lua:9: Type 'string' is not assignable to 'number' (assignment)
 }

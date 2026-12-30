@@ -116,8 +116,8 @@ func TestScriptCallsGoAndGoCallsScript(t *testing.T) {
 	}
 }
 
-// TestLuaLoadAndDofile checks the Lua-level loaders, which only exist because
-// importing lug installs the interpreter.
+// TestLuaLoadAndDofile checks the Lua-level typed VM loaders, which only exist
+// because importing lug installs the compiler.
 func TestLuaLoadAndDofile(t *testing.T) {
 	env := lug.New()
 
@@ -138,6 +138,21 @@ func TestLuaLoadAndDofile(t *testing.T) {
 	}
 	if msg, _ := lug.As[string](rets[2]); msg == "" {
 		t.Fatal("load of broken source returned an empty error message")
+	}
+
+	// Type errors are compile errors too, and load returns them as (nil, error).
+	rets, err = lug.DoString(env, `
+		local bad, msg = load("local n: number = 'wrong'", "=bad-type")
+		return bad, msg
+	`)
+	if err != nil {
+		t.Fatalf("typed load: %v", err)
+	}
+	if !rets[0].IsNil() {
+		t.Fatalf("typed load returned %v, want nil", rets[0])
+	}
+	if msg, _ := lug.As[string](rets[1]); msg == "" {
+		t.Fatal("typed load returned an empty error message")
 	}
 
 	// dofile from Lua, and DoFile from Go.

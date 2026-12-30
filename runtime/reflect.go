@@ -7,9 +7,8 @@ import (
 
 // This file implements the Go <-> Lua bridge used by lug.Bind/lug.Expose:
 //
-//   - WrapFunc wraps an arbitrary Go function into a Lua closure. All
-//     reflection happens once, at bind time; each call converts arguments
-//     through the cached reflect.Type.
+//   - WrapFunc selects a direct scalar adapter at bind time, or caches the
+//     reflect.Type for general argument conversion and reflective calls.
 //   - Userdata holding a Go value exposes exported struct fields and
 //     methods to Lua through userdataIndex/userdataSetIndex. Method wrappers
 //     are cached per userdata value.
@@ -89,7 +88,7 @@ func WrapValue(v any) Value {
 	return UserdataVal(NewUserdata(v))
 }
 
-// WrapFunc wraps a Go function into a Lua closure via reflection.
+// WrapFunc wraps a Go function into a Lua closure.
 //
 // Accepted parameter types: Value, float64, float32, int, int64, string,
 // bool, *Table, slices and arrays of those (converted from a table's array
@@ -105,6 +104,11 @@ func WrapFunc(fn any) Value {
 }
 
 func wrapFunc(rv reflect.Value, name string) Value {
+	if !rv.IsNil() {
+		if fn := fastReflectFunc(rv.Interface(), name); !fn.IsNil() {
+			return fn
+		}
+	}
 	rt := rv.Type()
 	return NewClosure(func(env *Env, args []Value) []Value {
 		return callReflect(env, rt, func(in []reflect.Value) []reflect.Value {

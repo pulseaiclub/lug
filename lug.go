@@ -1,5 +1,6 @@
-// Package lug embeds Lua in Go: scripts are interpreted at run time, so there
-// is no build step, no generated code, and no Go toolchain in the loop.
+// Package lug embeds Lua in Go: scripts are parsed, type-checked, lowered to
+// IR and executed by a VM at run time. There is no generated code or Go
+// toolchain in the loop.
 //
 //	env := lug.New()
 //	lug.Bind(env, "log", func(msg string) { fmt.Println(msg) })
@@ -15,7 +16,7 @@
 // Lua functions are ordinary values (Fn), so scripts and Go code call each
 // other freely, and pcall, coroutines, metatables and the standard library work
 // the same on both sides. Lua's own load, loadfile and dofile are available
-// because importing this package links the interpreter.
+// because importing this package installs the compiler and VM loader.
 //
 // lug is a library only: there is no command and no generated code. A host
 // program decides when to load and run scripts.
@@ -129,10 +130,9 @@ func HexLibrary(env *Env)       { runtime.HexLibrary(env) }
 func TimeLibrary(env *Env)      { runtime.TimeLibrary(env) }
 func DebugLibrary(env *Env)     { runtime.DebugLibrary(env) }
 
-// Bind exposes a Go function to Lua under a global name. The function is
-// wrapped once at bind time; the call path is reflection-free afterwards
-// only for Value-typed signatures — Go-typed signatures keep a small
-// per-call conversion cost (see runtime.WrapFunc for accepted types).
+// Bind exposes a Go function to Lua under a global name. Common scalar
+// signatures such as func(float64, float64) float64 use a direct adapter.
+// Other signatures use reflection (see runtime.WrapFunc for accepted types).
 func Bind(env *Env, name string, fn any) { env.Set(name, runtime.WrapFunc(fn)) }
 
 // Expose wraps a Go value (struct, pointer, slice, map) as userdata under a

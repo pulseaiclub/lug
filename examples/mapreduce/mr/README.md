@@ -8,7 +8,8 @@ From a published repository:
 
 ```lua
 pkg.add{ url = "github:you/mr", tag = "v1.0.0" }
-local mr = require("mr")
+local mr: { sum: ({number}) -> number } = require("mr")
+print(mr.sum({1, 2, 3})) -- 6
 ```
 
 `require("mr")` works on the very next line. A local checkout installs the
@@ -18,27 +19,29 @@ development `src/` can go straight onto `package.path` with no install step.
 ## Use
 
 ```lua
-local mr = require("mr")
-
-local counts = mr.job({
-	inputs = docs,                    -- list of inputs (required)
-	map = function(doc)               -- function(item) -> { key = value, ... } (required)
-		local out = {}
-		for word in doc.text:gmatch("%a+") do
-			out[word] = (out[word] or 0) + 1
+type Document = { text: string }
+type Counts = { [string]: number }
+local mr: { job: ({ [string]: any }) -> Counts } = require("mr")
+local docs: {Document} = { {text = "one two two"}, {text = "two three"} }
+local counts = mr.job({ -- inferred Counts
+	inputs = docs,
+	map = function(doc: Document): Counts
+		local out: Counts = {}
+		for word: string in doc.text:gmatch("%a+") do
+			out[word] = (rawget(out, word) or 0) + 1
 		end
 		return out
 	end,
-	reduce = function(key, values)    -- optional; default sums the values
+	reduce = function(key: string, values: {number}): number -- optional
 		local total = 0
-		for _, v in ipairs(values) do total = total + v end
+		for _, v: number in ipairs(values) do total = total + v end
 		return total / #values
 	end,
 	workers = 4,                      -- cooperative map workers (default 4)
-	on_progress = function(done, total) end, -- called between inputs
+	on_progress = function(done: number, total: number): () print(done, total) end,
 })
 
-for key, value in pairs(counts) do
+for key: string, value: number in pairs(counts) do
 	print(key, value)
 end
 ```

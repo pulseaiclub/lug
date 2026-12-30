@@ -169,7 +169,7 @@ func installCoroutine(e *Env) {
 // newCoroutine builds a suspended coroutine for f. from names the library
 // function called, for the argument error message.
 func newCoroutine(env *Env, f Value, from string) *Coroutine {
-	body := f.Closure()
+	body := f.closure()
 	if body == nil {
 		// Tables and userdata call through __call (see Call); nothing else is
 		// a function.

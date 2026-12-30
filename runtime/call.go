@@ -1,5 +1,7 @@
 package runtime
 
+import "sync/atomic"
+
 // Fn is the signature of every Lua callable: interpreted code, library
 // functions and host Go functions all use it.
 // Functions receive the environment and the argument list and return their
@@ -8,13 +10,46 @@ type Fn func(env *Env, args []Value) []Value
 
 // Closure is a callable Lua value.
 type Closure struct {
-	Fn   Fn
-	Name string // for debug messages
+	Fn      Fn
+	Name    string                 // for debug messages
+	scalar  func(a, b Value) Value // optional direct Go adapter, without slice allocation
+	arity   int
+	fixed   func(env *Env, n int, a, b Value) Value
+	exposed uint32 // Closure() handed out the mutable Fn field
 }
 
 // NewClosure wraps fn into a callable Value.
 func NewClosure(fn Fn, name string) Value {
 	return Value{kind: KindFunction, ptr: &Closure{Fn: fn, Name: name}}
+}
+
+// NewFixedClosure adds a VM entry point for calls with one or two arguments
+// that only need the first result. The entry must check the environment and
+// validate all results before truncating them.
+func NewFixedClosure(fn Fn, name string, fixed func(*Env, int, Value, Value) Value) Value {
+	return Value{kind: KindFunction, ptr: &Closure{Fn: fn, Name: name, fixed: fixed}}
+}
+
+// TryCallFixed passes one or two arguments without a slice. If the caller
+// expands results, only functions known to return exactly one value qualify.
+func TryCallFixed(env *Env, f Value, n int, a, b Value, expand bool) (Value, bool) {
+	c := f.closure()
+	if c == nil || (n != 1 && n != 2) || atomic.LoadUint32(&c.exposed) != 0 {
+		return Nil, false
+	}
+	if c.scalar != nil {
+		if env != nil {
+			env.CheckOpen()
+		}
+		if n < c.arity {
+			b = Nil
+		}
+		return c.scalar(a, b), true
+	}
+	if !expand && c.fixed != nil {
+		return c.fixed(env, n, a, b), true
+	}
+	return Nil, false
 }
 
 // Call invokes f with args. Panics with *LuaError when f is not callable.

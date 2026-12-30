@@ -1,6 +1,6 @@
 local M = {}
 
-function M.shout(text)
+function M.shout(text: string): string
 	return string.upper(text) .. "!"
 end
 

@@ -3,7 +3,10 @@ package interp_test
 import (
 	"testing"
 
+	"github.com/pulseaiclub/lug/internal/compile"
 	"github.com/pulseaiclub/lug/internal/interp"
+	"github.com/pulseaiclub/lug/internal/parser"
+	"github.com/pulseaiclub/lug/internal/vm"
 	lg "github.com/pulseaiclub/lug/runtime"
 )
 
@@ -25,35 +28,58 @@ return sumloop(100000)
 `
 )
 
-func benchChunk(b *testing.B, src, name string) func() {
+func benchChunks(b *testing.B, src, name string) (lg.Fn, lg.Fn) {
 	b.Helper()
-	prog, err := interp.Parse(src, name)
+	file, err := parser.Parse([]byte(src), name)
 	if err != nil {
 		b.Fatalf("parse: %v", err)
 	}
-	env := lg.New()
-	fn := prog.Chunk()
-	return func() { fn(env, nil) }
+	astFn := interp.Compile(file, name).Chunk()
+	typedChunk, err := compile.Compile(file, name)
+	if err != nil {
+		b.Fatalf("typed compile: %v", err)
+	}
+	return astFn, vm.Chunk(typedChunk)
 }
 
-// BenchmarkFib is the call-heavy case: every Lua call allocates a scope and an
-// argument slice, so it measures dispatch overhead more than arithmetic.
+func benchmarkPair(b *testing.B, src, name string) {
+	b.Helper()
+	astFn, vmFn := benchChunks(b, src, name)
+	for _, tc := range []struct {
+		name string
+		fn   lg.Fn
+	}{
+		{name: "AST", fn: astFn},
+		{name: "VM", fn: vmFn},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			env := lg.New()
+			defer env.Close()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				tc.fn(env, nil)
+			}
+		})
+	}
+}
+
+// BenchmarkFib compares the call-heavy case. It measures dispatch overhead
+// more than arithmetic.
 func BenchmarkFib(b *testing.B) {
-	run := benchChunk(b, fibSrc, "=fib")
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		run()
-	}
+	benchmarkPair(b, fibSrc, "=fib")
 }
 
-// BenchmarkLoop is the arithmetic case: 100k iterations of a numeric for loop
-// with one local and a modulo.
+// BenchmarkLoop compares the arithmetic case: 100k iterations of a numeric
+// for loop with one local and a modulo.
 func BenchmarkLoop(b *testing.B) {
-	run := benchChunk(b, loopSrc, "=loop")
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		run()
-	}
+	benchmarkPair(b, loopSrc, "=loop")
+}
+
+func BenchmarkLocalCall(b *testing.B) {
+	benchmarkPair(b, `
+		local function add(a: number, b: number): number return a + b end
+		local sum = 0
+		for i = 1, 10000 do sum = add(sum, i) end
+		return sum`, "=local-call")
 }

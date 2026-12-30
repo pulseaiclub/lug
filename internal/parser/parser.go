@@ -249,6 +249,18 @@ func (p *parser) parseStatement() ast.Stmt {
 		return p.parseLocal(line)
 	case lexer.RETURN:
 		return p.parseReturn(line)
+	case lexer.NAME:
+		// `type` and `export type` are contextual keywords, not reserved
+		// words: an alias is only recognized when the statement starts with
+		// the name `type` (or `export`) followed by another name, so
+		// `type(x)` and `type = 5` keep their Lua meaning.
+		if p.tok.Str == "type" && p.peek().Type == lexer.NAME {
+			return p.parseTypeAlias(line, false)
+		}
+		if p.tok.Str == "export" && p.peek().Type == lexer.NAME && p.peek().Str == "type" {
+			p.next() // export
+			return p.parseTypeAlias(line, true)
+		}
 	}
 	return p.parseExprStat(line)
 }
@@ -279,6 +291,7 @@ func (p *parser) parseFor() ast.Stmt {
 	line := p.tok.Line
 	p.next() // for
 	name1 := p.expectName()
+	anno1 := p.parseBindingAnno()
 	if p.accept(lexer.ASSIGN) {
 		// numeric for
 		init := p.parseExpr()
@@ -291,19 +304,29 @@ func (p *parser) parseFor() ast.Stmt {
 		p.expect(lexer.DO)
 		body := p.parseBlock()
 		p.expect(lexer.END)
-		return &ast.NumForStmt{Line: line, Var: name1, Init: init, Limit: limit, Step: step, Body: body}
+		return &ast.NumForStmt{Line: line, Var: name1, Init: init, Limit: limit, Step: step, Body: body, VarAnno: anno1}
 	}
 	// generic for
 	names := []string{name1}
+	annos := []ast.Type{anno1}
 	for p.accept(lexer.COMMA) {
 		names = append(names, p.expectName())
+		annos = append(annos, p.parseBindingAnno())
 	}
 	p.expect(lexer.IN)
 	exprs := p.parseExprList()
 	p.expect(lexer.DO)
 	body := p.parseBlock()
 	p.expect(lexer.END)
-	return &ast.GenForStmt{Line: line, Names: names, Exprs: exprs, Body: body}
+	return &ast.GenForStmt{Line: line, Names: names, Exprs: exprs, Body: body, Annos: annos}
+}
+
+// parseBindingAnno parses the `: Type` annotation of a binding, or nil.
+func (p *parser) parseBindingAnno() ast.Type {
+	if !p.accept(lexer.COLON) {
+		return nil
+	}
+	return p.parseType()
 }
 
 // parseFuncStat parses `function Name {'.' Name} [':' Name] funcbody`.
@@ -318,52 +341,66 @@ func (p *parser) parseFuncStat(line int) ast.Stmt {
 	if p.accept(lexer.COLON) {
 		method = p.expectName()
 	}
-	params, vararg, body := p.parseFuncBody(line)
+	sig := p.parseFuncBody(line, true)
+	params, paramAnno := sig.params, sig.paramAnno
 	if method != "" {
 		// implicit self
 		params = append([]string{"self"}, params...)
+		paramAnno = append([]ast.Type{nil}, paramAnno...)
 	}
-	return &ast.FuncStmt{Line: line, Target: target, Method: method, Params: params, Vararg: vararg, Body: body}
+	return &ast.FuncStmt{Line: line, Target: target, Method: method, Params: params, Vararg: sig.vararg,
+		Body: sig.body, Generics: sig.generics, ParamAnno: paramAnno, VarargAnno: sig.varargAnno,
+		Rets: sig.rets, RetVararg: sig.retVararg}
 }
 
 func (p *parser) parseLocal(line int) ast.Stmt {
 	p.next() // local
 	if p.accept(lexer.FUNCTION) {
 		name := p.expectName()
-		params, vararg, body := p.parseFuncBody(line)
-		return &ast.LocalFuncStmt{Line: line, Name: name, Params: params, Vararg: vararg, Body: body}
+		sig := p.parseFuncBody(line, true)
+		return &ast.LocalFuncStmt{Line: line, Name: name, Params: sig.params, Vararg: sig.vararg,
+			Body: sig.body, Generics: sig.generics, ParamAnno: sig.paramAnno, VarargAnno: sig.varargAnno,
+			Rets: sig.rets, RetVararg: sig.retVararg}
 	}
-	var names []string
+	st := &ast.LocalStmt{Line: line}
 	for {
-		names = append(names, p.expectName())
-		p.parseLocalAttrib()
+		st.Names = append(st.Names, p.expectName())
+		st.Annos = append(st.Annos, p.parseBindingTail())
 		if !p.accept(lexer.COMMA) {
 			break
 		}
 	}
-	var vals []ast.Expr
 	if p.accept(lexer.ASSIGN) {
-		vals = p.parseExprList()
+		st.Vals = p.parseExprList()
 	}
-	return &ast.LocalStmt{Line: line, Names: names, Vals: vals}
+	return st
 }
 
-// parseLocalAttrib consumes `<const>` / `<close>` after a local name.
-// const is accepted (and treated like a plain local); close is rejected
-// with a clear message until to-be-closed variables are supported.
-func (p *parser) parseLocalAttrib() {
-	if !p.accept(lexer.LT) {
-		return
-	}
-	attr := p.expectName()
-	p.expect(lexer.GT)
-	switch attr {
-	case "const":
-		// treated like a plain local
-	case "close":
-		p.errorf("to-be-closed variables (<close>) are not supported yet")
-	default:
-		p.errorf("unknown attribute '%s'", attr)
+// parseBindingTail consumes what may follow a local name: the `: Type`
+// annotation and the `<const>` attribute, in either order. It returns the
+// annotation, or nil.
+func (p *parser) parseBindingTail() ast.Type {
+	var anno ast.Type
+	for {
+		switch {
+		case p.check(lexer.COLON):
+			p.next()
+			anno = p.parseType()
+		case p.check(lexer.LT):
+			p.next()
+			attr := p.expectName()
+			p.expect(lexer.GT)
+			switch attr {
+			case "const":
+				// treated like a plain local
+			case "close":
+				p.errorf("to-be-closed variables (<close>) are not supported yet")
+			default:
+				p.errorf("unknown attribute '%s'", attr)
+			}
+		default:
+			return anno
+		}
 	}
 }
 
@@ -376,29 +413,73 @@ func (p *parser) parseReturn(line int) ast.Stmt {
 	return &ast.ReturnStmt{Line: line, Vals: vals}
 }
 
-// parseFuncBody parses `(parlist) block end`.
-func (p *parser) parseFuncBody(line int) (params []string, vararg bool, body *ast.Block) {
+// funcSig is everything a `funcbody` can declare.
+type funcSig struct {
+	generics   []ast.TypeParam
+	params     []string
+	paramAnno  []ast.Type // parallel to params, nil entries allowed
+	vararg     bool
+	varargAnno ast.Type // `...: T` after the vararg
+	rets       []ast.Type
+	retVararg  ast.Type
+	body       *ast.Block
+}
+
+// parseFuncBody parses `[<vars>] (parlist) [: returntype] block end`.
+// allowGenerics enables the leading generic list (function statements only).
+func (p *parser) parseFuncBody(line int, allowGenerics bool) *funcSig {
+	sig := &funcSig{}
+	if allowGenerics && p.check(lexer.LT) {
+		sig.generics = p.parseGenericList(false)
+	}
 	p.expect(lexer.LPAREN)
 	if !p.check(lexer.RPAREN) {
 		for {
 			if p.check(lexer.VARARG) {
 				p.next()
-				vararg = true
+				sig.vararg = true
+				if p.accept(lexer.COLON) {
+					// `...: T` with a plain type, or `...: a...` for a
+					// generic pack; both are pack nodes
+					if p.check(lexer.NAME) && p.peek().Type == lexer.VARARG {
+						sig.varargAnno = p.parseTypePack()
+					} else {
+						sig.varargAnno = &ast.TypeVariadic{Line: p.tok.Line, Type: p.parseType()}
+					}
+				}
 				break
 			}
-			params = append(params, p.expectName())
+			sig.params = append(sig.params, p.expectName())
+			sig.paramAnno = append(sig.paramAnno, p.parseBindingAnno())
 			if !p.accept(lexer.COMMA) {
 				break
 			}
 		}
 	}
 	p.expect(lexer.RPAREN)
-	p.vararg = append(p.vararg, vararg)
-	body = p.parseBlock()
+	if p.accept(lexer.COLON) {
+		sig.rets, sig.retVararg = p.parseReturnType()
+	}
+	p.vararg = append(p.vararg, sig.vararg)
+	sig.body = p.parseBlock()
 	p.vararg = p.vararg[:len(p.vararg)-1]
 	p.expect(lexer.END)
-	p.checkLabels(body)
-	return params, vararg, body
+	p.checkLabels(sig.body)
+	return sig
+}
+
+// parseTypeAlias parses `type Name [<vars>] = Type`. The `type` keyword is
+// already consumed; exported aliases arrive here with it still pending.
+func (p *parser) parseTypeAlias(line int, exported bool) ast.Stmt {
+	p.next() // type
+	name := p.expectName()
+	var params []ast.TypeParam
+	if p.check(lexer.LT) {
+		params = p.parseGenericList(true)
+	}
+	p.expect(lexer.ASSIGN)
+	rhs := p.parseType()
+	return &ast.TypeAliasStmt{Line: line, Export: exported, Name: name, Params: params, Rhs: rhs}
 }
 
 // checkLabels resolves jumps within one function. Each enclosing block stays
@@ -585,8 +666,9 @@ func (p *parser) parseSimpleExpr() ast.Expr {
 		return p.parseTableConstructor()
 	case lexer.FUNCTION:
 		p.next()
-		params, vararg, body := p.parseFuncBody(line)
-		return &ast.FuncExpr{Line: line, Params: params, Vararg: vararg, Body: body}
+		sig := p.parseFuncBody(line, false) // anonymous functions declare no generics
+		return &ast.FuncExpr{Line: line, Params: sig.params, Vararg: sig.vararg, Body: sig.body,
+			ParamAnno: sig.paramAnno, VarargAnno: sig.varargAnno, Rets: sig.rets, RetVararg: sig.retVararg}
 	}
 	return p.parseSuffixedExpr()
 }

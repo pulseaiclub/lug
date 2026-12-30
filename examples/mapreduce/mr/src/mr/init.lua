@@ -16,6 +16,11 @@
 -- Everything is single-threaded by construction: a lug Env runs one
 -- coroutine at a time, so the shared counters below need no locking.
 
+-- Keys and values are chosen by the caller. The demo narrows them to
+-- strings and numbers, while other jobs can supply a different reducer.
+type Entries = { [any]: any }
+type Reducer = (any, {any}) -> any
+type Progress = (number, number) -> ()
 local M = {}
 
 -- mr.job(spec) -> results
@@ -27,39 +32,41 @@ local M = {}
 -- spec.on_progress  function(done, total), called between inputs
 --
 -- Returns a table mapping key -> reduced value.
-function M.job(spec)
-	local inputs = spec.inputs
-	if inputs == nil then
+function M.job(spec: { [string]: any }): Entries
+	if spec.inputs == nil then
 		error("mr.job: spec.inputs is required")
 	end
 	if spec.map == nil then
 		error("mr.job: spec.map is required")
 	end
-	local map = spec.map
+	local inputs: {any} = spec.inputs
+	local map: (any) -> Entries = spec.map
 	-- The driver calls reduce(key, values); the default ignores the key and
 	-- sums the bucket, so mr.sum stays usable as a plain list helper.
-	local reduce = spec.reduce or function(_, values) return M.sum(values) end
-	local worker_count = spec.workers or 4
+	local reduce: Reducer = spec.reduce or function(_: any, values: {number}): number
+		return M.sum(values)
+	end
+	local worker_count: number = spec.workers or 4
 	if worker_count < 1 then
 		worker_count = 1
 	end
-	local on_progress = spec.on_progress
+	local on_progress: Progress? = spec.on_progress
 
 	local grouped = {} -- key -> list of emitted values
 	local cursor = 1
 	local done = 0
 	local total = #inputs
 
-	local workers = {}
+	local workers: {thread} = {}
 	for _ = 1, worker_count do
-		workers[#workers + 1] = coroutine.create(function()
+		workers[#workers + 1] = coroutine.create(function(): ()
 			while true do
 				local idx = cursor
 				if idx > total then
 					return
 				end
 				cursor = idx + 1
-				local emissions = map(inputs[idx])
+				local emissions: Entries = map(inputs[idx])
 				for k, v in pairs(emissions) do
 					local bucket = grouped[k]
 					if bucket == nil then
@@ -86,8 +93,8 @@ function M.job(spec)
 	while true do
 		local busy = false
 		for i = 1, worker_count do
-			local co = running[i]
-			if co ~= nil then
+			if running[i] ~= nil then
+				local co: thread = running[i]
 				local ok, err = coroutine.resume(co)
 				if not ok then
 					M.shutdown(running)
@@ -106,8 +113,8 @@ function M.job(spec)
 	end
 
 	-- Reduce: fold every key's values into one result.
-	local results = {}
-	for key, values in pairs(grouped) do
+	local results: Entries = {}
+	for key, values: {any} in pairs(grouped) do
 		results[key] = reduce(key, values)
 	end
 	return results
@@ -117,7 +124,7 @@ end
 -- The driver calls this when a worker fails, so suspensions never leak
 -- their goroutines. pairs, not #workers: workers that already finished are
 -- cleared holes, and a hole ends a # sequence.
-function M.shutdown(workers)
+function M.shutdown(workers: {any}): ()
 	for i, co in pairs(workers) do
 		if type(co) == "thread" and coroutine.status(co) == "suspended" then
 			coroutine.close(co)
@@ -128,9 +135,9 @@ end
 
 -- mr.sum(values) -> number: sum a list. mr.job uses it as the default
 -- reduce, which ignores the key.
-function M.sum(values)
+function M.sum(values: {number}): number
 	local total = 0
-	for _, v in ipairs(values) do
+	for _, v: number in ipairs(values) do
 		total = total + v
 	end
 	return total

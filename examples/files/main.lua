@@ -1,8 +1,9 @@
 -- The io library's file handles, plus the os file helpers. Every path lives
 -- under work, a directory the Go host created for this run.
 
-local function path(name)
-	return work .. "/" .. name
+local root: string = work
+local function path(name: string): string
+	return root .. "/" .. name
 end
 
 -- 1. io.open returns a handle, or nil plus a reason when the file cannot be
@@ -36,12 +37,12 @@ f:close()
 
 -- 4. io.lines opens, iterates and closes in one statement; file:lines is
 -- the same iterator on a handle you open and close yourself.
-for line in io.lines(path("people.txt")) do
+for line: string in io.lines(path("people.txt")) do
 	print("lines:", line)
 end
 f = assert(io.open(path("people.txt"), "r"))
-local count = 0
-for _ in f:lines() do
+local count = 0 -- inferred number
+for _: string in f:lines() do
 	count = count + 1
 end
 print("file:lines:", count)
@@ -71,5 +72,5 @@ assert(os.rename(path("log.txt"), path("log2.txt")))
 print("renamed:", io.open(path("log2.txt")) ~= nil)
 assert(os.remove(path("people.txt")))
 assert(os.remove(path("log2.txt")))
-local _, reason = os.remove(path("people.txt"))
-print("gone:", _, reason ~= nil)
+local removed: boolean?, reason: string? = os.remove(path("people.txt"))
+print("gone:", removed, reason ~= nil)

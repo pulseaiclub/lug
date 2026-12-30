@@ -83,4 +83,5 @@ print(math.fmod(7, 3), math.modf(3.75))
 print(math.maxinteger >= 9e18, math.mininteger <= -9e18)
 
 -- string coercion in arithmetic and concat
-print("10" + 5, "3" * "4", 10 .. 20)
+local ten: any, three: any, four: any = "10", "3", "4"
+print(ten + 5, three * four, 10 .. 20)

@@ -39,7 +39,8 @@ the same code installs instead:
 
 ```lua
 pkg.add{ url = "github:you/mr", tag = "v1.0.0" }
-local mr = require("mr")
+local mr: { sum: ({number}) -> number } = require("mr")
+local total = mr.sum({1, 2, 3}) -- inferred number
 ```
 
 with no `package.path` work; a local checkout installs the same way

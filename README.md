@@ -2,15 +2,17 @@
 
 [![ci](https://github.com/pulseaiclub/lug/actions/workflows/ci.yml/badge.svg)](https://github.com/pulseaiclub/lug/actions/workflows/ci.yml)
 
-Lua as a **Go library**. Import it, hand it a script, run it: source is parsed
-and interpreted at run time, so there is no build step, no generated code and no
-Go toolchain in the loop. lug is not a command and ships no binary — the API is
-the product.
+Lua as a **Go library**. Import it, hand it a script, run it: source is parsed,
+type-checked, lowered to IR and executed by a VM at run time. There is no
+build step, generated code or Go toolchain in the loop. lug is not a command
+and ships no binary — the API is the product.
 
 - **Lua 5.4 syntax** — closures, metatables, varargs, coroutines, `goto`,
   integer division, bitwise operators, `<const>` attributes.
+- **Luau-style types** — static checking and primitive inference by default,
+  with `any` for dynamic boundaries.
 - **Typed Go interop** — bind any Go function, expose any Go value; fields and
-  methods stay reachable from Lua. Reflection happens once at bind time.
+  methods stay reachable from Lua. Common scalar signatures bypass reflection.
 - **Embedding** — run Lua directly inside the Go process, with one environment
   per script and explicit host APIs exposed through `Bind` and `Expose`.
 - **Zero dependencies** — standard library only.
@@ -47,8 +49,11 @@ import (
 	"github.com/pulseaiclub/lug"
 )
 
+type Player struct{ HP float64 }
+
 func main() {
-	env := lug.New()                                  // globals + standard library
+	env := lug.New() // globals + standard library
+	defer env.Close()
 
 	lug.Bind(env, "damage", func(n float64) {        // any Go function
 		fmt.Println("taking", n, "damage")
@@ -56,12 +61,15 @@ func main() {
 	lug.Expose(env, "player", &Player{HP: 100})      // any Go value
 
 	rets, err := lug.DoString(env, `
-		damage(25)
-		player.HP = player.HP - 25
+		local damage: (number) -> () = damage
+		local hp: number = player.HP
+		local amount = 25 -- inferred number
+		damage(amount)
+		player.HP = hp - amount
 		return "done", player.HP
 	`)
 	if err != nil {
-		log.Fatal(err) // a syntax error or an uncaught Lua error
+		log.Fatal(err) // syntax, type or runtime error
 	}
 
 	fmt.Println(lug.Get[string](rets, 0), lug.Get[float64](rets, 1))
@@ -70,6 +78,68 @@ func main() {
 
 `lug.New()` is one environment. Use a new one per script when scripts must not
 see each other's globals.
+
+## Type annotations
+
+**Type inference and checking run by default. Writing annotations is optional.**
+Use annotations for function signatures, Go inputs and module interfaces.
+Let lug infer locals from literals, expressions and known return types.
+`Compile` returns a `TypedCompileError` on a mismatch before the script runs.
+Use `CheckString` or `CheckFile` to inspect diagnostics without executing code:
+
+```go
+errs, err := lug.CheckString(src, "plugin.lua")
+if err != nil {
+	return err // a syntax error, not a type error
+}
+for _, e := range errs {
+	fmt.Printf("plugin.lua:%d: %s\n", e.Line, e.Msg)
+}
+```
+
+The surface follows Luau: annotations on locals, parameters, returns and
+loop variables; `type` / `export type` aliases with generic parameters and
+defaults; unions `A | B`, optionals `T?`, intersections `A & B`; tables as
+records `{ x: number }`, dictionaries `{ [string]: number }` or arrays
+`{ number }`; function types `(number, string?) -> boolean` with varargs
+`...number`; singletons `"get" | "set"`; `typeof(expr)`; and generic
+functions `<T>(T) -> T`, instantiated at each call.
+
+```lua
+type Point = { x: number, y: number }
+type Handler<T = string> = (T) -> boolean
+type Tree = { value: number, children: { Tree } }  -- recursive aliases work
+
+local function dist(a: Point, b: Point): number
+	local dx, dy = a.x - b.x, a.y - b.y -- both inferred as number
+	return math.sqrt(dx * dx + dy * dy)
+end
+
+local distance = dist({x = 0, y = 0}, {x = 3, y = 4}) -- inferred number
+-- distance = "far" -- compile error, even without an annotation
+
+local m: "read" | "write" = "read"
+local leaf: Tree = { value = 1, children = {} }
+```
+
+`Compile`, `DoString`, `DoFile` and the default Lua loader all check types.
+A local initialized with a known number, string or boolean keeps that type:
+`local n = 1; n = "two"` is a compile error. Write `local n: number? = 1`
+to permit `nil`, or use `any` for intentionally dynamic code. An uninitialized
+`local n: number` reads as `number?` until assigned. Standard-library calls
+are checked against known signatures. Use `CompileUnchecked` to run legacy
+Lua through the AST interpreter without these checks.
+
+Go globals are resolved at execution time. To check calls to a host function,
+introduce a local signature, e.g. `local add: (number, number) -> number = hostAdd`.
+The VM checks outer value kinds on typed local stores, known record field
+accesses and annotated Lua function arguments and results, including calls
+from Go. These errors are catchable with `pcall`. Importing a table does not
+validate its contents recursively. Function signatures, singleton values and
+generic constraints are checked statically, not at runtime.
+
+A compiled script checks through the same pass: `s.TypeCheck()`. Run
+`go run ./examples/types` to see the checker report on an annotated script.
 
 ## Embedding API
 
@@ -86,14 +156,14 @@ lug.Bind(env, "sum", func(xs []float64) float64 { ... })
 lug.Expose(env, "player", &Player{HP: 100})
 
 // Run code from a string, or from a file.
-rets, err := lug.DoString(env, `return player.HP`)
+rets, err := lug.DoString(env, `local hp: number = player.HP; return hp`)
 rets, err = lug.DoFile(env, "scripts/init.lua")
 ```
 
 Compile once, run often — from any number of goroutines:
 
 ```go
-s, err := lug.CompileFile("scripts/init.lua") // syntax error at compile time
+s, err := lug.CompileFile("scripts/init.lua") // syntax or type error at compile time
 if err != nil {
 	return err
 }
@@ -129,15 +199,16 @@ may take any number of parameters of any types, and Go's type sets cannot expres
 
 ## Loading scripts and modules from Lua
 
-Importing `lug` links the interpreter, which installs `load`, `loadfile`,
-`dofile` and `require`:
+Importing `lug` installs the typed VM loader for `load`, `loadfile`, `dofile`
+and `require`:
 
 ```lua
-local chunk = load("return 6 * 7")     -- nil, message on a syntax error
+local chunk, err = load("local n: number = 6; return n * 7")
+if not chunk then error(err) end       -- syntax or type error
 print(chunk())                          --> 42
 print(dofile("scripts/other.lua"))      -- runs a file, returns its results
 print(loadfile("scripts/other.lua"))    -- compiles, does not run
-local other = require("scripts.other") -- loads scripts/other.lua once
+local other: { run: () -> () } = require("scripts.other") -- loads once
 ```
 
 `require(name)` walks `package.searchers`: the `package.preload` table first,
@@ -158,7 +229,8 @@ pkg.add{ url = "git+https://example.com/repo.git", branch = "main" }
 pkg.add{ url = "https://example.com/lib-1.2.zip" }        -- zip / tar.gz
 pkg.add{ url = "/home/you/work/my-plugin", tag = "v1.0.0" } -- dev loop
 
-local plugin = require("my-plugin")   -- requireable on the very next line
+local plugin: { greet: (string) -> string } = require("my-plugin")
+print(plugin.greet("lug"))
 ```
 
 A package is a repository with a rockspec at its root (name, version,
@@ -187,7 +259,7 @@ with a `lug.lock` beside it recording exact versions, sources, hashes and
 dependency edges — reproducible, and the basis for pruning:
 
 ```lua
-pkg.list()                       -- { myplugin = "1.0.0-1" }
+local installed: { [string]: string } = pkg.list() -- { myplugin = "1.0.0-1" }
 pkg.remove("myplugin")           -- refuses while another package needs it
 pkg.root("/path/to/tree")        -- default <cwd>/.lug
 pkg.path()                       -- rebuild package.path from the tree
@@ -210,13 +282,13 @@ env.Set("pkg", lug.Nil) // this environment cannot install packages
 ```lua
 -- lib/mathx.lua
 local M = {}
-function M.add(a, b) return a + b end
+function M.add(a: number, b: number): number return a + b end
 return M
 ```
 
 ```lua
 package.path = "./lib/?.lua;" .. package.path
-local mathx = require("mathx")
+local mathx: { add: (number, number) -> number } = require("mathx")
 return mathx.add(20, 22)
 ```
 
@@ -263,7 +335,7 @@ host that must keep a script off the system strips them the same way.
 ```lua
 local text = json.encode{ model = "gpt", stream = true, tools = json.array() }
 -- {"model":"gpt","stream":true,"tools":[]}
-local payload = json.decode(text)
+local payload: { model: string, stream: boolean, tools: {string} } = json.decode(text)
 print(payload.model, payload.stream)
 ```
 
@@ -284,14 +356,15 @@ print(payload.model, payload.stream)
 `http.request` performs a buffered request and returns the response as a table:
 
 ```lua
-local res = http.request{
+type Response = { status: number, status_text: string, body: string }
+local res: Response = http.request{
   url = "https://api.example.com/v1/chat/completions",
   headers = { Authorization = "Bearer " .. key },
   json = { model = "m", stream = false, messages = messages },
   timeout = 30,
 }
 if res.status ~= 200 then error(res.status_text .. ": " .. res.body) end
-local reply = json.decode(res.body)
+local reply: { choices: {any} } = json.decode(res.body)
 ```
 
 - `options`: `url` (required); `method` (default `GET`, or `POST` once a body is
@@ -308,10 +381,12 @@ local reply = json.decode(res.body)
 model output:
 
 ```lua
+type Event = { event: string, data: string, id: string? }
+type Choice = { delta: { content: string? } }
 local res = http.open{ url = url, headers = headers, json = body }
-for event in res:sse() do
+for event: Event in res:sse() do
   if event.data == "[DONE]" then break end
-  local chunk = json.decode(event.data)
+  local chunk: { choices: {Choice} } = json.decode(event.data)
   emit{ content = chunk.choices[1].delta.content }
 end
 res:close() -- an early break releases the connection
@@ -337,10 +412,11 @@ status and content type, and calls `on_event` for every event until the stream
 ends or the callback returns `false`:
 
 ```lua
-http.sse({ url = url, headers = headers, json = body }, function(event)
+type Event = { event: string, data: string, id: string? }
+http.sse({ url = url, headers = headers, json = body }, function(event: Event): boolean
   if event.data == "[DONE]" then return false end
-  local chunk = json.decode(event.data)
-  ...
+  local chunk: { choices: {any} } = json.decode(event.data)
+  emit(chunk)
   return true
 end)
 ```
@@ -365,7 +441,8 @@ a webhook delivery:
 local srv = http.serve{ host = "127.0.0.1", port = 1455 }
 print("open http://localhost:" .. srv.port .. "/auth/callback")
 
-local req, err = srv:next(300)          -- wait up to 5 minutes for one request
+type Request = { method: string, path: string, body: string }
+local req: Request?, err: string? = srv:next(300) -- wait up to 5 minutes
 if req then
   -- req.method, req.path, req.query (decoded), req.headers (lowercased
   -- names, looked up case-insensitively), req.body, req.remote_addr
@@ -481,37 +558,47 @@ library in a directory the host creates and deletes (`go run
 ### Numbers
 
 Numbers are `float64` only, like Lua 5.1: `1/2` is `0.5`, `1//2` is `0.0`, and
-`//`/`%`/bitwise operators follow Lua 5.4's float semantics. `string`↔`number`
-coercion follows 5.4 (`"10" + 5` is `15`).
+`//`/`%`/bitwise operators follow Lua 5.4's float semantics. Statically known
+strings are not numbers: use `tonumber` for explicit conversion. Dynamic
+operands and unchecked scripts retain Lua's runtime coercion.
 
 ## Performance
 
-Measured on an Apple M3, compared with gopher-lua v1.1.2 (a bytecode VM) doing
-the same work:
+Compile once and reuse the script. The VM specializes numeric arithmetic,
+keeps uncaptured locals in registers and allocates separate cells for captured
+bindings. For one or two arguments and a single result, Lua closures can
+pass values on the Go stack. Calls that expand multiple results retain the
+normal Lua calling convention.
 
-| Workload | lug | gopher-lua |
-|---|---|---|
-| `fib(24)` (75k calls) | 28 ms | 8.5 ms |
-| 100k numeric loop with `%` | 4.8 ms | 8.6 ms |
+`Bind` selects direct Go adapters for common signatures, including
+`func(Value, Value) Value` and `func(float64, float64) (float64, error)`.
+A non-nil error still raises a Lua error. Other signatures fall back to
+Go reflection. No FFI, cgo or native Lua installation is needed.
+Use `v.Type() == "function"` to inspect a callable. Accessing `v.Closure()`
+exposes a mutable `Fn` and permanently switches that closure to regular calls.
 
-Arithmetic-heavy code is faster than a bytecode VM, because there is no
-per-instruction dispatch table to walk. Call-heavy code is slower, because every
-Lua call goes through the `Fn(env, []Value) []Value` ABI and allocates its
-argument and result slices — the price of a uniform ABI that lets Go functions,
-coroutines and `pcall` share one calling convention.
+Measure execution separately from compilation:
 
-Run them yourself: `go test ./internal/interp -bench . -run xxx`.
+```sh
+go test ./internal/interp -run '^$' -bench . -benchmem  # AST vs VM
+go test . -run '^$' -bench GoBind -benchmem             # 10k bound calls
+```
 
 ## Layout
 
 ```
 lug.go                 public embedding API (Bind, Expose, ValueOf, CallErr, ...)
+check.go               public type-checking API (CheckString, CheckFile, Script.TypeCheck)
 script.go              Compile / CompileFile / DoString / DoFile
 generic.go             As / Get / Run1 / Slice / TableOf / Userdata helpers
 internal/lexer         Lua 5.4 lexer
 internal/ast           surface AST
 internal/parser        recursive-descent parser with precedence climbing
-internal/interp        the interpreter: AST -> values
+internal/types         the Luau-style type system (annotations, aliases, checker)
+internal/compile       checked AST to typed register instructions
+internal/ir            immutable instructions and function prototypes
+internal/vm            register VM and runtime type guards
+internal/interp        the unchecked AST interpreter oracle
 internal/pkgmgr        the package manager engine (registry, resolver, install tree)
 runtime/               values, tables, closures, metatables, stdlib, coroutines
 examples/embed         run-time plugin host with per-script environments
@@ -521,14 +608,17 @@ examples/http          the http library against a local server
 examples/publish-plugin  scaffold, publish (git + tag) and consume a plugin
 examples/stdlib        tour of the new standard-library pieces
 examples/files         the io library's file handles in a scratch directory
+examples/types         the type checker reporting on an annotated script
 examples/webhook       HMAC-SHA256 verification with crypto, hex and time
 ```
 
 Only the root package, `runtime` and the `examples` are public API; everything
-under `internal/` may change without notice. The interpreter and the runtime are
-separate on purpose: the runtime knows nothing about the AST, and the interpreter
-only uses the exported runtime API. A `Script` is just an `Fn`, which is why
-interpreted functions, Go functions and library functions are interchangeable.
+under `internal/` may change without notice. The VM, unchecked AST interpreter
+and runtime are separate on purpose: the runtime knows nothing about the AST,
+and both execution paths use the same exported runtime API. A `Script` is just
+an `Fn`, which is why Lua functions, Go functions and library functions are
+interchangeable. `CompileUnchecked` is an explicit compatibility route for the
+AST oracle; it is not used by default compilation or runtime loading.
 
 ## Testing
 
@@ -571,6 +661,9 @@ creates a GitHub Release with generated notes.
 - `load` accepts string chunks only, not reader functions.
 - Error messages carry no line numbers; `debug.traceback` names functions and
   call lines instead.
+- Type checking sees one file at a time: `require`d modules are `any`, and
+  refinements like narrowing `if x then` are not applied. Metatables make
+  operators on tables legal, so they stay unchecked.
 - No `_ENV`/`setfenv` rebinding.
 - A running Lua call cannot be interrupted: the `http` library and `time.sleep`
   follow the environment's context, but a pure Lua loop runs until it returns.
