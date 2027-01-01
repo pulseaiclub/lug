@@ -28,22 +28,6 @@ build = {
 }
 `
 
-const sampleManifest = `repository = {
-   penlight = {
-      ["1.9.2-1"] = { "rockspec" },
-      ["1.13.1-1"] = { "src", "linux-x86_64" },
-      ["2.0.0-1"] = { "all" },
-      ["scm-0"] = { "src" },
-   },
-   lpeg = {
-      ["1.0.2-1"] = { "src", "linux-x86_64" },
-   },
-}
-dependencies = {
-   lua = { ["5.1"] = { "x" } }
-}
-`
-
 func TestParseRockspec(t *testing.T) {
 	spec, err := ParseRockspec([]byte(sampleRockspec), "penlight-1.13.1-1.rockspec")
 	if err != nil {

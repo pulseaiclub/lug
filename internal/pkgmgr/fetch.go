@@ -74,7 +74,7 @@ func httpGet(ctx context.Context, client *http.Client, url string) ([]byte, erro
 	if err != nil {
 		return nil, fmt.Errorf("cannot fetch %s: %v", url, err)
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("cannot fetch %s: HTTP %d", url, res.StatusCode)
 	}
@@ -158,7 +158,7 @@ func unpackZip(data []byte, dir string) error {
 		}
 		out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 		if err != nil {
-			rc.Close()
+			_ = rc.Close()
 			return err
 		}
 		n, copyErr := io.Copy(out, io.LimitReader(rc, maxDownload+1))
@@ -195,7 +195,7 @@ func unpackTar(data []byte, gzipped bool, dir string) error {
 		if err != nil {
 			return fmt.Errorf("cannot gunzip: %v", err)
 		}
-		defer zr.Close()
+		defer func() { _ = zr.Close() }()
 		reader = zr
 	}
 	tr := tar.NewReader(reader)
@@ -227,7 +227,8 @@ func unpackTar(data []byte, gzipped bool, dir string) error {
 			}
 			continue
 		}
-		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+		// tar.Reader normalizes legacy TypeRegA ('0') entries to TypeReg.
+		if hdr.Typeflag != tar.TypeReg {
 			return fmt.Errorf("tar entry %q has unsupported type", hdr.Name)
 		}
 		if hdr.Size < 0 || hdr.Size > maxDownload {

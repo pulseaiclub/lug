@@ -222,7 +222,7 @@ func (m *Manager) fetchDirectSpec(ctx context.Context, root *rootSource) (*Rocks
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(work)
+	defer func() { _ = os.RemoveAll(work) }()
 	switch sourceKind(root.url) {
 	case "git":
 		if _, err := gitClone(ctx, root.url, root.ref, work); err != nil {

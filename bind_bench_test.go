@@ -20,7 +20,7 @@ func BenchmarkGoBindError(b *testing.B) {
 
 func benchAdd(b *testing.B, add any) {
 	env := lug.NewCore()
-	defer env.Close()
+	defer func() { _ = env.Close() }()
 	lug.Bind(env, "add", add)
 	s, err := lug.Compile(`
 		local sum = 0

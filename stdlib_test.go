@@ -124,7 +124,7 @@ func sseServer(t *testing.T) *httptest.Server {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
 		for _, frame := range sseFrames {
-			fmt.Fprint(w, frame)
+			_, _ = fmt.Fprint(w, frame)
 			if flusher != nil {
 				flusher.Flush()
 			}
@@ -142,7 +142,7 @@ func TestHTTPRequestFromLua(t *testing.T) {
 		body, _ := io.ReadAll(r.Body)
 		requests <- seen{r.Method, r.Header.Get("Content-Type"), string(body)}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"answer":42}`)
+		_, _ = fmt.Fprint(w, `{"answer":42}`)
 	}))
 	defer server.Close()
 
@@ -230,7 +230,7 @@ func TestHTTPStreamingFromLua(t *testing.T) {
 
 	// res:read(n) and res:lines() read the body by chunks and by lines.
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, "one\ntwo\nthree")
+		_, _ = fmt.Fprint(w, "one\ntwo\nthree")
 	}))
 	defer plain.Close()
 	env.Set("PLAIN", lug.String(plain.URL))
@@ -257,7 +257,7 @@ func TestHTTPStreamingFromLua(t *testing.T) {
 	// A non-SSE answer to http.sse names the content type and quotes the body.
 	notSSE := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"error":"wrong endpoint"}`)
+		_, _ = fmt.Fprint(w, `{"error":"wrong endpoint"}`)
 	}))
 	defer notSSE.Close()
 	env.Set("NOTSSE", lug.String(notSSE.URL))

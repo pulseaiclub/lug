@@ -85,7 +85,7 @@ func TestScalarErrorParity(t *testing.T) {
 func TestTryCallScalarClosedEnv(t *testing.T) {
 	env := NewCore()
 	fn := WrapFunc(func(a float64) float64 { return a })
-	env.Close()
+	_ = env.Close()
 	err := Protect(func() { TryCallScalar(env, fn, 1, Number(1), Nil) })
 	if err == nil || err.Error() != "lug: environment is closed" {
 		t.Fatalf("error = %v; want closed environment error", err)

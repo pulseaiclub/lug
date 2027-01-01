@@ -25,7 +25,7 @@ func main() {
 	}
 	server := &http.Server{Handler: http.HandlerFunc(serve)}
 	go func() { _ = server.Serve(ln) }()
-	defer server.Close()
+	defer func() { _ = server.Close() }()
 
 	env := lug.New()
 	env.Set("base_url", lug.String("http://"+ln.Addr().String()))
@@ -50,12 +50,12 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/hello":
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"message":"hello from Go"}`)
+		_, _ = fmt.Fprint(w, `{"message":"hello from Go"}`)
 	case "/echo":
 		// Echo the JSON body back untouched; the script decodes it.
 		body, _ := io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", r.Header.Get("Content-Type"))
-		w.Write(body)
+		_, _ = w.Write(body)
 	case "/events":
 		events(w)
 	default:
@@ -69,10 +69,10 @@ func events(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	flush := w.(http.Flusher).Flush
 	send := func(name, data string) {
-		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data)
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data)
 		flush()
 	}
-	fmt.Fprint(w, ": a comment the parser ignores\n\n")
+	_, _ = fmt.Fprint(w, ": a comment the parser ignores\n\n")
 	flush()
 	send("greet", "hello")
 	send("count", "1\ndata: 2\ndata: 3")

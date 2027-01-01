@@ -154,7 +154,9 @@ func TestIOReadFormats(t *testing.T) {
 	e := NewWithLibraries(installIO)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "fmt.txt")
-	os.WriteFile(path, []byte("10 -2.5e1 0x1A rest\nsecond\r\nno-newline"), 0644)
+	if err := os.WriteFile(path, []byte("10 -2.5e1 0x1A rest\nsecond\r\nno-newline"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	f := ioTestCall(t, e, "open", String(path))[0]
 	// "n" consumes the longest parseable prefix, spaces included
@@ -207,7 +209,10 @@ func TestIOReadFormats(t *testing.T) {
 
 	// "n" on garbage fails cleanly: nil, nothing consumed
 	gpath := filepath.Join(dir, "garbage.txt")
-	os.WriteFile(gpath, []byte("garbage\n42\n"), 0644)
+	if err := os.WriteFile(gpath, []byte("garbage\n42\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
 	f = ioTestCall(t, e, "open", String(gpath))[0]
 	if v := ioTestMethod(t, e, f, "read", String("n"))[0]; !v.IsNil() {
 		t.Fatalf("read('n') on garbage = %s, want nil", ToString(v))
@@ -244,7 +249,9 @@ func TestIOLines(t *testing.T) {
 	e := NewWithLibraries(installIO)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "lines.txt")
-	os.WriteFile(path, []byte("a\nbb\nccc"), 0644)
+	if err := os.WriteFile(path, []byte("a\nbb\nccc"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// file:lines leaves the file open at EOF
 	f := ioTestCall(t, e, "open", String(path))[0]
@@ -271,7 +278,10 @@ func TestIOLines(t *testing.T) {
 
 	// formats apply per iteration and are validated when the iterator is built
 	npath := filepath.Join(dir, "nums.txt")
-	os.WriteFile(npath, []byte("1 one\n2 two\n"), 0644)
+	if err := os.WriteFile(npath, []byte("1 one\n2 two\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
 	it = ioTestCall(t, e, "lines", String(npath), String("n"), String("l"))[0]
 	res := ioTestIter(t, e, it)
 	libStdNum(t, res[0], 1)
@@ -296,7 +306,10 @@ func TestIOLines(t *testing.T) {
 func TestIOSeek(t *testing.T) {
 	e := NewWithLibraries(installIO)
 	path := filepath.Join(t.TempDir(), "seek.txt")
-	os.WriteFile(path, []byte("0123456789"), 0644)
+	if err := os.WriteFile(path, []byte("0123456789"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
 	f := ioTestCall(t, e, "open", String(path), String("r"))[0]
 
 	// seek reports positions indexed from 1, like Lua, while its offset
@@ -327,7 +340,9 @@ func TestIODefaults(t *testing.T) {
 	dir := t.TempDir()
 	outPath := filepath.Join(dir, "out.txt")
 	inPath := filepath.Join(dir, "in.txt")
-	os.WriteFile(inPath, []byte("from file\n"), 0644)
+	if err := os.WriteFile(inPath, []byte("from file\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	// io.write without arguments returns the default output and writes nothing
 	def := ioTestCall(t, e, "output")[0]

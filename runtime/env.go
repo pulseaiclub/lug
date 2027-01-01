@@ -44,7 +44,6 @@ type Env struct {
 	lifecycleMu sync.Mutex
 	closed      bool
 	done        chan struct{}
-	nextID      uint64
 	cleanups    map[uint64]cleanupFunc
 
 	// The interpreter's call chain (see frames.go): the main chain lives in
@@ -175,32 +174,6 @@ func (e *Env) CheckOpen() {
 	e.lifecycleMu.Unlock()
 	if closed {
 		ErrorString("lug: environment is closed")
-	}
-}
-
-// track registers an environment-owned resource. The returned function removes
-// it from the registry after the resource is closed normally.
-func (e *Env) track(cleanup cleanupFunc) func() {
-	if e == nil || cleanup == nil {
-		return func() {}
-	}
-	e.lifecycleMu.Lock()
-	if e.closed {
-		e.lifecycleMu.Unlock()
-		_ = cleanup()
-		return func() {}
-	}
-	e.nextID++
-	id := e.nextID
-	if e.cleanups == nil {
-		e.cleanups = make(map[uint64]cleanupFunc)
-	}
-	e.cleanups[id] = cleanup
-	e.lifecycleMu.Unlock()
-	return func() {
-		e.lifecycleMu.Lock()
-		delete(e.cleanups, id)
-		e.lifecycleMu.Unlock()
 	}
 }
 

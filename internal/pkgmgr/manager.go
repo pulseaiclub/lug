@@ -29,10 +29,6 @@ func lockRoot(root string) func() {
 	return mu.Unlock
 }
 
-// luaVersionDefault is the Lua dialect lug implements; dependency requests
-// against "lua" are checked against it.
-const luaVersionDefault = "5.4"
-
 // LugVersion is the version of the lug interpreter itself. Packages written
 // for lug pin it in their dependencies ("lug >= 0.1") when they rely on
 // dialect behavior; the request is checked against this value at install
@@ -229,7 +225,7 @@ func (m *Manager) Remove(ctx context.Context, name string) ([]string, error) {
 	// Drop the package's parent directory when it held only this version.
 	if parent := filepath.Dir(packageDir(m.Root, entry.Name, entry.Version)); parent != m.Root {
 		if empty, _ := isEmptyDir(parent); empty {
-			os.Remove(parent)
+			_ = os.Remove(parent)
 		}
 	}
 	delete(lock.Dependencies, entry.Name)

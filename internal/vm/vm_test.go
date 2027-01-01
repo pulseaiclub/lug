@@ -93,7 +93,7 @@ func TestLocalCallAllocations(t *testing.T) {
 		t.Fatal(err)
 	}
 	fn, env := Chunk(c), lg.NewCore()
-	defer env.Close()
+	defer func() { _ = env.Close() }()
 	allocs := testing.AllocsPerRun(10, func() {
 		out := fn(env, nil)
 		if len(out) != 1 || out[0].Num() != 500500 {
@@ -119,7 +119,7 @@ func TestClosureUsesDefinitionEnvForNilInvocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := lg.New()
-	defer env.Close()
+	defer func() { _ = env.Close() }()
 	env.Set("prefix", lg.String("defined-"))
 	vals := Chunk(chunk)(env, nil)
 	if len(vals) != 1 {

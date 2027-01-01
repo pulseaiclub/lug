@@ -54,7 +54,7 @@ func TestExampleScripts(t *testing.T) {
 			switch name {
 			case "examples/module/main.lua", "examples/mapreduce/main.lua":
 				env := lug.New()
-				defer env.Close()
+				defer func() { _ = env.Close() }()
 				if _, err := script.Run(env); err != nil {
 					t.Fatal(err)
 				}

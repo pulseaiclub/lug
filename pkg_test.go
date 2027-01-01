@@ -135,11 +135,13 @@ func TestPkgAddRefusals(t *testing.T) {
 	// A luarocks-style package (a lua dependency, no lug dependency) is not
 	// installable: lug packages pin the interpreter with lug >= x.y.
 	rocksRepo := makePluginRepo(t, "rocksstyle", "1.0-1")
-	os.WriteFile(filepath.Join(rocksRepo, "rockspec"), []byte(`package = "rocksstyle"
+	if err := os.WriteFile(filepath.Join(rocksRepo, "rockspec"), []byte(`package = "rocksstyle"
 version = "1.0-1"
 dependencies = { "lua >= 5.1" }
 build = { type = "builtin", modules = { rocksstyle = "src/rocksstyle.lua" } }
-`), 0o644)
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	retag(t, rocksRepo, "v1.0-1")
 	if _, err := lug.DoString(env, fmt.Sprintf(`pkg.add{ url = %q, tag = "v1.0-1" }`, rocksRepo)); err == nil {
 		t.Fatal("a package without a lug dependency should be refused")
@@ -259,7 +261,9 @@ func writeTestZip(t *testing.T, path string, files map[string]string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.Write([]byte(content))
+		if _, err := f.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := w.Close(); err != nil {
 		t.Fatal(err)

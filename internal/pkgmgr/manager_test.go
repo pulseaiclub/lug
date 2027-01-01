@@ -22,7 +22,9 @@ func buildTarGz(t *testing.T, root string, files map[string][]byte) []byte {
 		if err := tw.WriteHeader(&tar.Header{Name: filepath.Join(root, name), Mode: 0o644, Size: int64(len(data))}); err != nil {
 			t.Fatal(err)
 		}
-		tw.Write(data)
+		if _, err := tw.Write(data); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
@@ -318,11 +320,17 @@ func TestZipSlipRejected(t *testing.T) {
 	var buf bytes.Buffer
 	w := zip.NewWriter(&buf)
 	f, _ := w.Create("../escape.lua")
-	f.Write([]byte("return 1\n"))
-	w.Close()
+	if _, err := f.Write([]byte("return 1\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	path := filepath.Join(t.TempDir(), "evil.zip")
-	os.WriteFile(path, buf.Bytes(), 0o644)
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	m, root := newTestManager(t)
 	_, err := m.Add(context.Background(), AddOptions{URL: path})
 	if err == nil || !strings.Contains(err.Error(), "escapes") {
@@ -472,7 +480,9 @@ func TestClassifyURL(t *testing.T) {
 		t.Errorf("classifyURL(dir) = %q, %v", got, err)
 	}
 	file := filepath.Join(t.TempDir(), "x.zip")
-	os.WriteFile(file, []byte("zip"), 0o644)
+	if err := os.WriteFile(file, []byte("zip"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if got, err := classifyURL(file); err != nil || got != file {
 		t.Errorf("classifyURL(file) = %q, %v", got, err)
 	}

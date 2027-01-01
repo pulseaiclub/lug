@@ -191,7 +191,7 @@ func httpRequest(env *Env, args []Value) []Value {
 	if err != nil {
 		httpFail("http.request", o, base, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		httpFail("http.request", o, base, err)

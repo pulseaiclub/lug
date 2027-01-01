@@ -9,6 +9,7 @@ Use Go 1.26.3 or newer (see `go.mod`). Run from the repository root:
 - `go build ./...` — compile all packages and Go examples.
 - `gofmt -l .` — expect no output. Run `gofmt -w` on files it lists.
 - `go vet ./...` — run static checks.
+- `golangci-lint run ./...` — run the linter (config in `.golangci.yml`; CI runs golangci-lint-action).
 - `go test ./...` — run the full suite.
 - `go test -race ./...` — run with the race detector, as CI does.
 - `go test -run Example .` — check `example_test.go` after public API changes.

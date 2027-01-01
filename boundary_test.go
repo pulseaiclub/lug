@@ -10,7 +10,7 @@ import (
 
 func TestDynamicTypeGuards(t *testing.T) {
 	env := lug.New()
-	defer env.Close()
+	defer func() { _ = env.Close() }()
 	lug.Bind(env, "bad", func() string { return "42" })
 	for _, src := range []string{
 		`type Size = number; local n: Size = bad()`,
@@ -50,7 +50,7 @@ func TestDynamicTypeGuards(t *testing.T) {
 
 func TestHostCanReplaceGlobal(t *testing.T) {
 	env := lug.NewCore()
-	defer env.Close()
+	defer func() { _ = env.Close() }()
 	lug.Bind(env, "mutate", func() { env.Set("g", lug.String("host")) })
 	out, err := lug.DoString(env, `g = 1; mutate(); local current = g; return current`)
 	if err != nil || len(out) != 1 || out[0].Str() != "host" {
@@ -60,7 +60,7 @@ func TestHostCanReplaceGlobal(t *testing.T) {
 
 func TestHostCanWrapClosure(t *testing.T) {
 	env := lug.NewCore()
-	defer env.Close()
+	defer func() { _ = env.Close() }()
 	out, err := lug.DoString(env, `return function(x) return x + 1 end`)
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestHostCanWrapClosure(t *testing.T) {
 
 func TestFixedCallPacksAndRebinding(t *testing.T) {
 	env := lug.New()
-	defer env.Close()
+	defer func() { _ = env.Close() }()
 	s, err := lug.Compile(`
 		local a, b = apply(2)
 		local t = {apply(3)}

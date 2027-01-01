@@ -262,22 +262,6 @@ func ioSpaceByte(c byte) bool {
 	return false
 }
 
-// ioNumberByte reports whether c can appear in a number literal: digits,
-// hex digits (which also cover the 'e' of exponents and the a/f of inf and
-// nan spellings), the other literal markers, signs, and the dot.
-func ioNumberByte(c byte) bool {
-	switch {
-	case c >= '0' && c <= '9', c >= 'a' && c <= 'f', c >= 'A' && c <= 'F':
-		return true
-	case c == 'x' || c == 'X' || c == 'p' || c == 'P' ||
-		c == 'i' || c == 'n' || c == 't' || c == 'y':
-		return true
-	case c == '+' || c == '-' || c == '.':
-		return true
-	}
-	return false
-}
-
 // ioReadLine reads one line, stripping the trailing \n (and a \r before it)
 // unless keep is set; ok=false at end of file.
 func (lf *luaFile) ioReadLine(keep bool) (Value, bool) {
@@ -344,7 +328,7 @@ func (lf *luaFile) ioReadNumber() (Value, bool) {
 	// Try the whole candidate first. Shorten it only when it is not a number.
 	for n > 0 {
 		if f, ok := StrToNum(string(run[:n])); ok {
-			r.Discard(n)
+			_, _ = r.Discard(n)
 			return Number(f), true
 		}
 		n--
@@ -664,7 +648,7 @@ func ioTmpfileFn(_ *Env, _ []Value) []Value {
 	if err != nil {
 		Errorf("%v", err)
 	}
-	os.Remove(f.Name())
+	_ = os.Remove(f.Name()) // best-effort unlink, like C's tmpfile
 	return []Value{ioNewHandle(f, true).self}
 }
 
@@ -735,7 +719,7 @@ func ioPopenFn(env *Env, args []Value) []Value {
 		select {
 		case <-done:
 		case <-ctx.Done():
-			reap()
+			_ = reap()
 		}
 	}()
 

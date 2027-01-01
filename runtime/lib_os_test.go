@@ -128,7 +128,9 @@ func TestOSRemoveRename(t *testing.T) {
 	e := NewWithLibraries(installOS)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "gone.txt")
-	os.WriteFile(path, []byte("x"), 0644)
+	if err := os.WriteFile(path, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	if !RawEqual(libStdCall(t, e, "os", "remove", String(path)), True) {
 		t.Fatal("os.remove(existing) did not return true")
@@ -143,7 +145,10 @@ func TestOSRemoveRename(t *testing.T) {
 
 	old := filepath.Join(dir, "old.txt")
 	new := filepath.Join(dir, "new.txt")
-	os.WriteFile(old, []byte("moved"), 0644)
+	if err := os.WriteFile(old, []byte("moved"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
 	if !RawEqual(libStdCall(t, e, "os", "rename", String(old), String(new)), True) {
 		t.Fatal("os.rename did not return true")
 	}
@@ -172,6 +177,7 @@ func TestOSTmpname(t *testing.T) {
 	if !b.IsString() || b.Str() == a.Str() {
 		t.Fatalf("os.tmpname() repeated the path %q", ToString(b))
 	}
-	defer os.Remove(a.Str())
-	defer os.Remove(b.Str())
+	defer func() { _ = os.Remove(a.Str()) }()
+	defer func() { _ = os.Remove(b.Str()) }()
+
 }

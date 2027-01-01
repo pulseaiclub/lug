@@ -69,7 +69,7 @@ func TestHTTPServeCallback(t *testing.T) {
 			body <- err.Error()
 			return
 		}
-		defer res.Body.Close()
+		defer func() { _ = res.Body.Close() }()
 		b, _ := io.ReadAll(res.Body)
 		status <- res.StatusCode
 		body <- string(b)
@@ -141,7 +141,7 @@ func TestHTTPServeReplyTable(t *testing.T) {
 			body <- err.Error()
 			return
 		}
-		defer res.Body.Close()
+		defer func() { _ = res.Body.Close() }()
 		b, _ := io.ReadAll(res.Body)
 		status <- res.StatusCode
 		head <- res.Header
@@ -230,7 +230,7 @@ func TestHTTPServeReplyAfterClose(t *testing.T) {
 		res, err := http.Get("http://" + ToString(srv.Table().Get(String("address"))) + "/late")
 		if err == nil {
 			_, _ = io.ReadAll(res.Body)
-			res.Body.Close()
+			_ = res.Body.Close()
 		}
 	}()
 
@@ -294,7 +294,7 @@ func TestHTTPServeReplyErrors(t *testing.T) {
 		res, err := http.Get("http://" + addr + "/x")
 		if err == nil {
 			_, _ = io.ReadAll(res.Body)
-			res.Body.Close()
+			_ = res.Body.Close()
 		}
 	}()
 
@@ -338,7 +338,7 @@ func TestHTTPServeOversizedBody(t *testing.T) {
 			return
 		}
 		_, _ = io.ReadAll(res.Body)
-		res.Body.Close()
+		_ = res.Body.Close()
 		status <- res.StatusCode
 	}()
 

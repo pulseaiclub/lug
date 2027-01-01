@@ -54,7 +54,7 @@ func benchmarkPair(b *testing.B, src, name string) {
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			env := lg.New()
-			defer env.Close()
+			defer func() { _ = env.Close() }()
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {

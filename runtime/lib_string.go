@@ -117,7 +117,8 @@ func strReverse(env *Env, args []Value) []Value {
 
 func strByte(env *Env, args []Value) []Value {
 	s := checkStringArg(args, 1, "byte")
-	i, j := 1.0, 1.0
+	i := 1.0
+	var j float64
 	if len(args) >= 2 && !args[1].IsNil() {
 		i = numArg(args, 2, "byte")
 	}
@@ -247,7 +248,7 @@ func strGmatch(env *Env, args []Value) []Value {
 	pat := checkStringArg(args, 2, "gmatch")
 	pos := 0
 	return []Value{NewClosure(func(env *Env, _ []Value) []Value {
-		for pos <= len(s) {
+		if pos <= len(s) {
 			start, end, caps, ok, err := patMatch(s, pat, pos)
 			if err != nil {
 				Error(String(err.Error()))

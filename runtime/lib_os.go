@@ -311,8 +311,8 @@ func installOS(e *Env) {
 			Errorf("unable to generate a unique filename")
 		}
 		name := f.Name()
-		f.Close()
-		os.Remove(name)
+		_ = f.Close()
+		_ = os.Remove(name) // best-effort cleanup
 		return []Value{String(name)}
 	})
 

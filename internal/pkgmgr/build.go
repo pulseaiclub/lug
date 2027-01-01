@@ -33,7 +33,7 @@ func (m *Manager) installNode(ctx context.Context, node *resolved) (string, erro
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(work)
+	defer func() { _ = os.RemoveAll(work) }()
 	unpacked := filepath.Join(work, "unpacked")
 	if err := os.MkdirAll(unpacked, 0o755); err != nil {
 		return "", err
@@ -135,7 +135,9 @@ func (m *Manager) installNode(ctx context.Context, node *resolved) (string, erro
 	}
 	if rockspecPath != "" {
 		if data, err := os.ReadFile(rockspecPath); err == nil {
-			os.WriteFile(filepath.Join(dest, "rockspec"), data, 0o644)
+			if err := os.WriteFile(filepath.Join(dest, "rockspec"), data, 0o644); err != nil {
+				return "", fmt.Errorf("cannot write the rockspec: %v", err)
+			}
 		}
 	}
 	if _, err := validatePackagePath(m.Root, node.name, node.version.Raw); err != nil {
@@ -374,9 +376,7 @@ func autodetectLuaModules(tree string) (map[string]string, error) {
 		}
 		module := strings.Join(nameComps, "/")
 		module = strings.TrimSuffix(module, ".lua")
-		if strings.HasSuffix(module, "/init") {
-			module = strings.TrimSuffix(module, "/init")
-		}
+		module = strings.TrimSuffix(module, "/init")
 		modules[strings.ReplaceAll(module, "/", ".")] = rel
 		return nil
 	})

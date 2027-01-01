@@ -194,7 +194,7 @@ func publish(dir, remote, tag string) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(work)
+	defer func() { _ = os.RemoveAll(work) }()
 	if err := git(work, "init", "-q", "-b", "main"); err != nil {
 		return err
 	}
@@ -268,7 +268,7 @@ func cmdConsume(args []string) {
 		log.Fatal(err)
 	}
 	if !*keep {
-		defer os.RemoveAll(tree)
+		defer func() { _ = os.RemoveAll(tree) }()
 	}
 	if err := consume(url, *tag, *name, tree); err != nil {
 		log.Fatal(err)
@@ -322,7 +322,7 @@ func fullLoop() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer os.RemoveAll(base)
+	defer func() { _ = os.RemoveAll(base) }()
 
 	dir := filepath.Join(base, "my-plugin")
 	remote := filepath.Join(base, "my-plugin.git")
@@ -348,7 +348,7 @@ func fullLoop() {
 }
 
 func printTree(dir string) {
-	filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}

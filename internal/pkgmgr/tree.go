@@ -91,9 +91,9 @@ func saveLockfile(path string, lock *Lockfile) error {
 		return err
 	}
 	name := tmp.Name()
-	defer os.Remove(name) // no-op after a successful rename
+	defer func() { _ = os.Remove(name) }() // no-op after a successful rename
 	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
@@ -130,13 +130,6 @@ func srcDir(root, name, version string) string {
 	return filepath.Join(packageDir(root, name, version), "src")
 }
 
-// installed is one installed package as reported to the caller.
-type installed struct {
-	Name    string
-	Version string
-	Reused  bool // already present before this operation
-}
-
 // prune removes every installed package no longer reachable from an
 // entrypoint, deleting their directories and lockfile entries. It returns the
 // names removed.
@@ -158,7 +151,7 @@ func prune(root string, lock *Lockfile) ([]string, error) {
 		// version.
 		parent := filepath.Dir(packageDir(root, name, entry.Version))
 		if empty, _ := isEmptyDir(parent); empty {
-			os.Remove(parent)
+			_ = os.Remove(parent)
 		}
 		delete(lock.Dependencies, name)
 		removed = append(removed, name)

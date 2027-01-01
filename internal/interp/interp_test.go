@@ -39,11 +39,15 @@ func captureStdout(t *testing.T, fn func()) string {
 	done := make(chan string, 1)
 	go func() {
 		var sb strings.Builder
-		io.Copy(&sb, r)
+		if _, err := io.Copy(&sb, r); err != nil {
+			t.Errorf("copy stdout: %v", err)
+		}
 		done <- sb.String()
 	}()
 	fn()
-	w.Close()
+	if err := w.Close(); err != nil {
+		t.Fatalf("close pipe: %v", err)
+	}
 	os.Stdout = old
 	return <-done
 }
@@ -314,7 +318,7 @@ end
 		t.Fatalf("parse: %v", err)
 	}
 	env := lg.New()
-	defer env.Close()
+	defer func() { _ = env.Close() }()
 	rets, err := prog.Run(env)
 	if err != nil {
 		t.Fatalf("run: %v", err)

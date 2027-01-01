@@ -246,7 +246,7 @@ func TestCompileTypedSupportsShortCircuitLowering(t *testing.T) {
 
 func TestCompileTypedReturnsValuesAndMutatesGlobals(t *testing.T) {
 	env := lug.New()
-	defer env.Close()
+	defer func() { _ = env.Close() }()
 	env.Set("counter", lug.Number(4))
 	s, err := lug.CompileTyped(`
 		counter = counter + 1

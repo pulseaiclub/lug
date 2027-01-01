@@ -59,7 +59,7 @@ func TestHTTPRequest(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-Test", "yes")
-		fmt.Fprint(w, `{"ok":true}`)
+		_, _ = fmt.Fprint(w, `{"ok":true}`)
 	}))
 	defer server.Close()
 
@@ -114,7 +114,7 @@ func TestHTTPRequestDefaults(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		seen <- httpSeen{method: r.Method, contentType: r.Header.Get("Content-Type"), body: string(body)}
-		fmt.Fprint(w, "ok")
+		_, _ = fmt.Fprint(w, "ok")
 	}))
 	defer server.Close()
 
@@ -159,7 +159,7 @@ func TestHTTPRequestRedirectReplaysBody(t *testing.T) {
 			http.Error(w, "invalid redirected request", http.StatusBadRequest)
 			return
 		}
-		w.Write(body)
+		_, _ = w.Write(body)
 	}))
 	defer server.Close()
 
@@ -173,7 +173,7 @@ func TestHTTPRequestNon2xxIsAResponse(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
 		w.WriteHeader(http.StatusNotFound)
-		fmt.Fprint(w, "no such model")
+		_, _ = fmt.Fprint(w, "no such model")
 	}))
 	defer server.Close()
 
@@ -240,7 +240,7 @@ func TestHTTPOpenRead(t *testing.T) {
 	e := libStdEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
-		fmt.Fprint(w, "hello world")
+		_, _ = fmt.Fprint(w, "hello world")
 	}))
 	defer server.Close()
 
@@ -293,7 +293,7 @@ func TestHTTPOpenHeadTimeout(t *testing.T) {
 func TestHTTPOpenLines(t *testing.T) {
 	e := libStdEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, "a\nb\r\n\nc")
+		_, _ = fmt.Fprint(w, "a\nb\r\n\nc")
 	}))
 	defer server.Close()
 
@@ -317,11 +317,11 @@ func TestHTTPOpenSSE(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		// A comment, a named event, multi-line data, CRLF blank lines, a
 		// persistent id, and a final event without a blank line.
-		fmt.Fprint(w, ": keepalive\n\n")
-		fmt.Fprint(w, "event: delta\ndata: {\"a\":1}\n\n")
-		fmt.Fprint(w, "data: line1\ndata: line2\nid: 7\n\n")
-		fmt.Fprint(w, "data: {\"tail\":true}\r\n\r\n")
-		fmt.Fprint(w, "data: [DONE]\n")
+		_, _ = fmt.Fprint(w, ": keepalive\n\n")
+		_, _ = fmt.Fprint(w, "event: delta\ndata: {\"a\":1}\n\n")
+		_, _ = fmt.Fprint(w, "data: line1\ndata: line2\nid: 7\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"tail\":true}\r\n\r\n")
+		_, _ = fmt.Fprint(w, "data: [DONE]\n")
 	}))
 	defer server.Close()
 
@@ -378,7 +378,7 @@ func TestHTTPSSECallback(t *testing.T) {
 	e := libStdEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-		fmt.Fprint(w, "data: one\n\ndata: two\n\ndata: three\n\n")
+		_, _ = fmt.Fprint(w, "data: one\n\ndata: two\n\ndata: three\n\n")
 	}))
 	defer server.Close()
 
@@ -401,7 +401,7 @@ func TestHTTPSSECallback(t *testing.T) {
 	blocked := make(chan struct{})
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: first\n\n")
+		_, _ = fmt.Fprint(w, "data: first\n\n")
 		w.(http.Flusher).Flush()
 		<-r.Context().Done() // never send a second event
 		close(blocked)
@@ -429,7 +429,7 @@ func TestHTTPSSEErrors(t *testing.T) {
 
 	unauthorized := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
-		fmt.Fprint(w, `{"error":{"message":"bad key"}}`)
+		_, _ = fmt.Fprint(w, `{"error":{"message":"bad key"}}`)
 	}))
 	defer unauthorized.Close()
 	libStdErr(t, `http.sse: HTTP 401 Unauthorized: {"error":{"message":"bad key"}}`, func() {
@@ -438,7 +438,7 @@ func TestHTTPSSEErrors(t *testing.T) {
 
 	notSSE := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"models":[]}`)
+		_, _ = fmt.Fprint(w, `{"models":[]}`)
 	}))
 	defer notSSE.Close()
 	libStdErr(t, `http.sse: content-type is "application/json", want text/event-stream: {"models":[]}`, func() {
@@ -458,7 +458,7 @@ func TestHTTPContextCancellation(t *testing.T) {
 	requestDone := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: first\n\n")
+		_, _ = fmt.Fprint(w, "data: first\n\n")
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 		close(requestDone)
@@ -498,7 +498,7 @@ func TestHTTPOpenStatusIsNotRaised(t *testing.T) {
 	e := libStdEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
-		fmt.Fprint(w, "slow down")
+		_, _ = fmt.Fprint(w, "slow down")
 	}))
 	defer server.Close()
 

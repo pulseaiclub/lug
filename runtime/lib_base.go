@@ -37,8 +37,8 @@ func installBase(e *Env) {
 
 func basePrint(env *Env, args []Value) []Value {
 	line := PrintLine(env, args)
-	os.Stdout.WriteString(line)
-	os.Stdout.WriteString("\n")
+	_, _ = os.Stdout.WriteString(line)
+	_, _ = os.Stdout.WriteString("\n")
 	return nil
 }
 

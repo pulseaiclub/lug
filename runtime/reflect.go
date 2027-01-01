@@ -202,7 +202,7 @@ func toGo(v Value, t reflect.Type, argIdx int) reflect.Value {
 			}
 			return out
 		}
-	case reflect.Ptr, reflect.Struct:
+	case reflect.Pointer, reflect.Struct:
 		if v.kind == KindUserdata {
 			dv := reflect.ValueOf(v.ptr.(*Userdata).Data)
 			if dv.IsValid() && dv.Type().AssignableTo(t) {
@@ -240,7 +240,7 @@ func fromGo(rv reflect.Value) Value {
 		return Number(rv.Float())
 	case reflect.String:
 		return String(rv.String())
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if t, ok := rv.Interface().(*Table); ok {
 			return TableVal(t)
 		}
@@ -270,7 +270,7 @@ func userdataIndex(env *Env, u *Userdata, key Value) (Value, bool) {
 	}
 	// Struct field (through a pointer too).
 	sv := rv
-	if sv.Kind() == reflect.Ptr && !sv.IsNil() {
+	if sv.Kind() == reflect.Pointer && !sv.IsNil() {
 		sv = sv.Elem()
 	}
 	if sv.Kind() == reflect.Struct {
@@ -311,7 +311,7 @@ func userdataSetIndex(env *Env, u *Userdata, key, val Value) bool {
 		return false
 	}
 	rv := reflect.ValueOf(u.Data)
-	if rv.Kind() == reflect.Ptr && !rv.IsNil() {
+	if rv.Kind() == reflect.Pointer && !rv.IsNil() {
 		rv = rv.Elem()
 	}
 	if rv.Kind() != reflect.Struct {
