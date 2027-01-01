@@ -324,34 +324,32 @@ func (lf *luaFile) ioReadCount(k int64) (Value, bool) {
 // without consuming anything.
 func (lf *luaFile) ioReadNumber() (Value, bool) {
 	r := lf.ioReader()
-	var run []byte
+	n := 0
 	body := false // a non-space byte has entered the run
 	for {
-		buf, _ := r.Peek(len(run) + 1)
-		if len(buf) <= len(run) {
+		buf, _ := r.Peek(n + 1)
+		if len(buf) <= n {
 			break // end of input, or the bufio window is full
 		}
-		c := buf[len(run)]
-		if ioSpaceByte(c) {
+		if ioSpaceByte(buf[n]) {
 			if body {
 				break // trailing space: leave it for the next read
 			}
 		} else {
 			body = true
 		}
-		run = append(run, c)
+		n++
 	}
-	best, num := 0, 0.0
-	for n := 1; n <= len(run); n++ {
+	run, _ := r.Peek(n)
+	// Try the whole candidate first. Shorten it only when it is not a number.
+	for n > 0 {
 		if f, ok := StrToNum(string(run[:n])); ok {
-			best, num = n, f
+			r.Discard(n)
+			return Number(f), true
 		}
+		n--
 	}
-	if best == 0 {
-		return Nil, false
-	}
-	r.Discard(best)
-	return Number(num), true
+	return Nil, false
 }
 
 // ioCheckFormat validates one read format ("l", "L", "a", "a*", "n", or a

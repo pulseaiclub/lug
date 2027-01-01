@@ -1,5 +1,7 @@
 package runtime
 
+import "strings"
+
 // installUTF8 registers the "utf8" library: Lua 5.4's UTF-8 support
 // (char, codepoint, len, offset and the charpattern string). The codec
 // follows Lua rather than Go's unicode/utf8: encodings up to six bytes
@@ -30,6 +32,22 @@ var utf8MinCP = [8]uint32{0, 0, 0x80, 0x800, 0x10000, 0x200000, 0x4000000}
 // utf8Char builds the string holding the UTF-8 encoding of each integer
 // argument, each in [0, 0x7FFFFFFF].
 func utf8Char(env *Env, args []Value) []Value {
+	// ASCII numbers can be written directly to the resulting string.
+	ascii := true
+	for _, arg := range args {
+		if arg.kind != KindNumber || !(arg.num >= 0 && arg.num < 128) || arg.num != float64(byte(arg.num)) {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		var b strings.Builder
+		b.Grow(len(args))
+		for _, arg := range args {
+			b.WriteByte(byte(arg.num))
+		}
+		return []Value{String(b.String())}
+	}
 	b := make([]byte, 0, len(args)*4)
 	for k := range args {
 		cp, ok := toInt64(Arg(args, k))
@@ -199,8 +217,12 @@ func utf8Len(env *Env, args []Value) []Value {
 	if j < i-1 || j > int64(len(s)) {
 		Errorf("bad argument #3 to 'len' (out of bounds)")
 	}
-	n := int64(0)
-	for p := i; p <= j; {
+	p := i
+	for p <= j && s[p-1] < 0x80 {
+		p++
+	}
+	n := p - i
+	for p <= j {
 		_, size, ok := utf8Decode(s, int(p)-1, lax)
 		if !ok {
 			return []Value{Nil, Int(p)}

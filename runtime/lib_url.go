@@ -87,18 +87,24 @@ func urlQuery(t *Table) string {
 		keys = append(keys, k.Str())
 	}
 	sort.Strings(keys)
-	var parts []string
-	add := func(key, value string) {
-		parts = append(parts, url.QueryEscape(key)+"="+url.QueryEscape(value))
+	var out strings.Builder
+	add := func(escapedKey, value string) {
+		if out.Len() > 0 {
+			out.WriteByte('&')
+		}
+		out.WriteString(escapedKey)
+		out.WriteByte('=')
+		out.WriteString(url.QueryEscape(value))
 	}
 	for _, key := range keys {
+		escapedKey := url.QueryEscape(key)
 		switch v := t.Get(String(key)); {
 		case v.IsString():
-			add(key, v.Str())
+			add(escapedKey, v.Str())
 		case v.IsNumber():
-			add(key, NumToStr(v.Num()))
+			add(escapedKey, NumToStr(v.Num()))
 		case v.Kind() == KindBool:
-			add(key, strconv.FormatBool(v.BoolVal()))
+			add(escapedKey, strconv.FormatBool(v.BoolVal()))
 		case v.Table() != nil:
 			items := v.Table()
 			for k, _, ok := items.Next(Nil); ok; k, _, ok = items.Next(k) {
@@ -110,11 +116,11 @@ func urlQuery(t *Table) string {
 				item := items.Get(Number(float64(i)))
 				switch {
 				case item.IsString():
-					add(key, item.Str())
+					add(escapedKey, item.Str())
 				case item.IsNumber():
-					add(key, NumToStr(item.Num()))
+					add(escapedKey, NumToStr(item.Num()))
 				case item.Kind() == KindBool:
-					add(key, strconv.FormatBool(item.BoolVal()))
+					add(escapedKey, strconv.FormatBool(item.BoolVal()))
 				default:
 					Errorf("url.query: %q[%d] must be a string, number or boolean, got %s", key, i, item.Type())
 				}
@@ -123,7 +129,7 @@ func urlQuery(t *Table) string {
 			Errorf("url.query: %q must be a string, number, boolean or array, got %s", key, v.Type())
 		}
 	}
-	return strings.Join(parts, "&")
+	return out.String()
 }
 
 // urlParse splits an absolute or relative URL into its parts. The password is

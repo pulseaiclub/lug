@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -145,6 +146,28 @@ func TestHTTPRequestDefaults(t *testing.T) {
 	}
 }
 
+func TestHTTPRequestRedirectReplaysBody(t *testing.T) {
+	e := libStdEnv(t)
+	const payload = "binary\x00body\xff"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			http.Redirect(w, r, "/target", http.StatusTemporaryRedirect)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil || r.Method != http.MethodPost || r.ContentLength != int64(len(payload)) {
+			http.Error(w, "invalid redirected request", http.StatusBadRequest)
+			return
+		}
+		w.Write(body)
+	}))
+	defer server.Close()
+
+	res := libStdCall(t, e, "http", "request", httpOpts("url", server.URL, "body", payload))
+	libStdNum(t, res.Table().Get(String("status")), 200)
+	libStdStr(t, res.Table().Get(String("body")), payload)
+}
+
 func TestHTTPRequestNon2xxIsAResponse(t *testing.T) {
 	e := libStdEnv(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -197,9 +220,11 @@ func TestHTTPOptionsErrors(t *testing.T) {
 	libStdErr(t, "options.method must be a non-empty string", func() {
 		libStdCall(t, e, "http", "request", httpOpts("url", "http://x", "method", ""))
 	})
-	libStdErr(t, "options.timeout must be a positive number of seconds", func() {
-		libStdCall(t, e, "http", "request", httpOpts("url", "http://x", "timeout", 0))
-	})
+	for _, timeout := range []float64{0, math.NaN(), math.Inf(1), 1e10} {
+		libStdErr(t, "options.timeout must be a positive number of seconds", func() {
+			libStdCall(t, e, "http", "request", httpOpts("url", "http://x", "timeout", timeout))
+		})
+	}
 	libStdErr(t, "options.headers must be a table of strings", func() {
 		libStdCall(t, e, "http", "request", httpOpts("url", "http://x", "headers", "X: 1"))
 	})
@@ -250,6 +275,18 @@ func TestHTTPOpenRead(t *testing.T) {
 	})
 	libStdErr(t, "read size 100000000", func() {
 		httpMethod(t, e, res, "read", Number(100000000))
+	})
+}
+
+func TestHTTPOpenHeadTimeout(t *testing.T) {
+	e := libStdEnv(t)
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	libStdErr(t, "http.open: timed out after 0.05s waiting for the response", func() {
+		httpCall(t, e, "open", httpOpts("url", server.URL, "timeout", 0.05))
 	})
 }
 

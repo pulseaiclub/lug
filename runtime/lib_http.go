@@ -2,10 +2,10 @@ package runtime
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"sort"
@@ -54,7 +54,7 @@ type httpOptions struct {
 	url        string
 	method     string
 	headers    map[string]string
-	body       []byte
+	body       string
 	hasBody    bool
 	timeout    time.Duration
 	timeoutSec float64
@@ -111,10 +111,10 @@ func parseHTTPOptions(name string, args []Value) httpOptions {
 		if !body.IsString() {
 			Errorf("%s: options.body must be a string (use options.json for a table)", name)
 		}
-		out.body = []byte(body.Str())
+		out.body = body.Str()
 		out.hasBody = true
 	case !jsonBody.IsNil():
-		out.body = []byte(encodeJSON(jsonBody))
+		out.body = encodeJSON(jsonBody)
 		out.hasBody = true
 		if _, set := out.headers["content-type"]; !set {
 			if out.headers == nil {
@@ -132,10 +132,11 @@ func parseHTTPOptions(name string, args []Value) httpOptions {
 
 	if t := opts.Get(String("timeout")); !t.IsNil() {
 		f, ok := ToNumber(t)
-		if !ok || f <= 0 {
+		ns := f * float64(time.Second)
+		if !ok || !(ns > 0 && ns < float64(math.MaxInt64)) {
 			Errorf("%s: options.timeout must be a positive number of seconds", name)
 		}
-		out.timeout = time.Duration(f * float64(time.Second))
+		out.timeout = time.Duration(ns)
 		out.timeoutSec = f
 	}
 	out.onEvent = opts.Get(String("on_event"))
@@ -146,7 +147,7 @@ func parseHTTPOptions(name string, args []Value) httpOptions {
 func newHTTPRequest(ctx context.Context, o httpOptions) (*http.Request, error) {
 	var body io.Reader
 	if o.hasBody {
-		body = bytes.NewReader(o.body)
+		body = strings.NewReader(o.body)
 	}
 	req, err := http.NewRequestWithContext(ctx, o.method, o.url, body)
 	if err != nil {
@@ -214,30 +215,33 @@ func httpOpen(env *Env, args []Value) []Value {
 // openHTTPStream sends the request and hands back the unread response. The
 // returned body owns the request's context: releasing the body cancels it.
 func openHTTPStream(name string, env *Env, o httpOptions) (*http.Response, *httpBody) {
-	base, release := env.operationContext()
-	ctx, cancel := context.WithCancel(base)
-	timer := time.AfterFunc(o.timeout, cancel)
+	ctx, cancel := env.operationContext()
+	opened := false
+	defer func() {
+		if !opened {
+			cancel()
+		}
+	}()
 	req, err := newHTTPRequest(ctx, o)
 	if err != nil {
-		timer.Stop()
-		cancel()
 		Errorf("%s: %v", name, err)
 	}
+	timer := time.AfterFunc(o.timeout, cancel)
+	defer timer.Stop()
 	resp, err := http.DefaultClient.Do(req)
 	if !timer.Stop() {
-		// The head timer fired (or is firing): the request context is gone.
-		if resp != nil {
+		// The head timer fired (or is firing): cancel before closing the body.
+		cancel()
+		if err == nil {
 			_ = resp.Body.Close()
 		}
-		cancel()
 		Errorf("%s: timed out after %ss waiting for the response", name, formatSeconds(o.timeoutSec))
 	}
 	if err != nil {
-		cancel()
-		release()
 		Errorf("%s: %v", name, err)
 	}
-	return resp, &httpBody{body: resp.Body, cancel: func() { cancel(); release() }}
+	opened = true
+	return resp, &httpBody{body: resp.Body, cancel: cancel}
 }
 
 // httpSSE streams a Server-Sent Events response, calling on_event for every
@@ -319,7 +323,7 @@ func statusText(status string) string {
 // on either side: res.headers["Content-Type"] and res.headers["content-type"]
 // are the same entry. Repeated headers are joined with ", ".
 func responseHeaders(h http.Header) *Table {
-	t := NewTable()
+	t := NewTableCap(0, len(h))
 	names := make([]string, 0, len(h))
 	for name := range h {
 		names = append(names, name)
@@ -579,7 +583,11 @@ func (s *sseReader) dispatch() Value {
 		s.event = ""
 		return Nil
 	}
-	event := NewTable()
+	n := 2
+	if s.id != "" {
+		n++
+	}
+	event := NewTableCap(0, n)
 	name := s.event
 	if name == "" {
 		name = "message"
@@ -590,6 +598,7 @@ func (s *sseReader) dispatch() Value {
 		event.Set(String("id"), String(s.id))
 	}
 	s.event = ""
+	clear(s.data)
 	s.data = s.data[:0]
 	return TableVal(event)
 }

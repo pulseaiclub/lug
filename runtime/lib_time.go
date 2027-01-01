@@ -30,20 +30,30 @@ func installTime(e *Env) {
 				Errorf("bad argument #1 to 'sleep' (time out of range)")
 			}
 		}
-		ctx, cancel := env.operationContext()
-		defer cancel()
+		ctx := env.Context()
+		done := env.Done()
 		if ctx.Err() != nil {
 			ErrorString("time.sleep: cancelled")
+		}
+		select {
+		case <-done:
+			ErrorString("time.sleep: cancelled")
+		default:
 		}
 		d := time.Duration(sec * float64(time.Second))
 		if d < 0 { // finite and >= 0: sec exceeded int64 nanoseconds (~292 years)
 			d = math.MaxInt64
+		}
+		if d == 0 {
+			return nil
 		}
 		timer := time.NewTimer(d)
 		defer timer.Stop()
 		select {
 		case <-timer.C:
 		case <-ctx.Done():
+			ErrorString("time.sleep: cancelled")
+		case <-done:
 			ErrorString("time.sleep: cancelled")
 		}
 		return nil

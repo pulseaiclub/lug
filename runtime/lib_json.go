@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -89,7 +88,7 @@ func encodeJSON(v Value) string {
 }
 
 type jsonEncoder struct {
-	buf   bytes.Buffer
+	buf   strings.Builder
 	stack map[*Table]bool // tables being encoded, to catch self-reference
 }
 
@@ -108,7 +107,8 @@ func (j *jsonEncoder) write(v Value) {
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			Errorf("json: cannot encode %s: JSON numbers must be finite", NumToStr(f))
 		}
-		j.buf.Write(strconv.AppendFloat(nil, f, 'g', -1, 64))
+		var scratch [32]byte
+		j.buf.Write(strconv.AppendFloat(scratch[:0], f, 'g', -1, 64))
 	case KindString:
 		j.writeString(v.Str())
 	case KindTable:
@@ -148,7 +148,10 @@ func (j *jsonEncoder) writeString(s string) {
 				j.buf.WriteString(`\f`)
 			default:
 				if c < 0x20 {
-					fmt.Fprintf(&j.buf, `\u%04x`, c)
+					const hex = "0123456789abcdef"
+					j.buf.WriteString(`\u00`)
+					j.buf.WriteByte(hex[c>>4])
+					j.buf.WriteByte(hex[c&0xf])
 				} else {
 					j.buf.WriteByte(c)
 				}
@@ -181,8 +184,11 @@ func (j *jsonEncoder) writeTable(t *Table) {
 	marked := t.Metatable() != nil && t.Metatable().Get(String("__json_array")).Truth()
 	n := t.Len()
 	keys := make([]string, 0, 4)
-	for k, _, ok := t.Next(Nil); ok; k, _, ok = t.Next(k) {
+	// Array slots are already valid 1-based keys. Only inspect the hash part.
+	for _, entry := range t.order {
+		k := entry.key
 		switch k.Kind() {
+		case KindNil: // deleted hash key
 		case KindNumber:
 			f := k.Num()
 			if f != math.Trunc(f) || f < 1 || f > float64(n) {
@@ -204,11 +210,11 @@ func (j *jsonEncoder) writeTable(t *Table) {
 	switch {
 	case n > 0 || (marked && len(keys) == 0):
 		j.buf.WriteByte('[')
-		for i := 1; i <= n; i++ {
-			if i > 1 {
+		for i, item := range t.arr {
+			if i > 0 {
 				j.buf.WriteByte(',')
 			}
-			j.write(t.Get(Number(float64(i))))
+			j.write(item)
 		}
 		j.buf.WriteByte(']')
 	default:

@@ -72,6 +72,7 @@ func TestTimeSleep(t *testing.T) {
 	prev := e.SetContext(ctx)
 	start = time.Now()
 	libStdErr(t, "time.sleep: cancelled", func() { call("sleep", Number(60)) })
+	libStdErr(t, "time.sleep: cancelled", func() { call("sleep", Number(0)) })
 	if took := time.Since(start); took > time.Second {
 		t.Fatalf("sleep on a cancelled context took %v, want an immediate error", took)
 	}

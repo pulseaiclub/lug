@@ -278,6 +278,7 @@ func strGsub(env *Env, args []Value) []Value {
 		maxN = int(numArg(args, 4, "gsub"))
 	}
 	var sb strings.Builder
+	literal := repl.IsString() && !strings.Contains(repl.Str(), "%")
 	count := 0
 	pos := 0
 	for pos <= len(s) {
@@ -292,7 +293,13 @@ func strGsub(env *Env, args []Value) []Value {
 			break
 		}
 		sb.WriteString(s[pos:start])
-		sb.WriteString(applyRepl(env, s, repl, start, end, caps))
+		if literal {
+			sb.WriteString(repl.Str())
+		} else if repl.IsString() {
+			writeRepl(&sb, repl.Str(), s, s[start:end], caps)
+		} else {
+			sb.WriteString(applyRepl(env, s, repl, start, end, caps))
+		}
 		count++
 		if end == start {
 			if start < len(s) {
@@ -317,8 +324,6 @@ func applyRepl(env *Env, s string, repl Value, start, end int, caps [][2]int) st
 
 func applyReplOne(env *Env, repl Value, whole string, capVals []Value) string {
 	switch repl.kind {
-	case KindString:
-		return expandRepl(repl.str, whole, capVals)
 	case KindTable:
 		return replResult(env, Index(env, repl, capVals[0]), whole)
 	case KindFunction:
@@ -345,10 +350,9 @@ func replResult(env *Env, v Value, whole string) string {
 	return ""
 }
 
-// expandRepl expands a string replacement: %0 whole match, %1..%9 captures,
+// writeRepl expands a string replacement: %0 whole match, %1..%9 captures,
 // %% literal percent.
-func expandRepl(repl, whole string, caps []Value) string {
-	var sb strings.Builder
+func writeRepl(sb *strings.Builder, repl, subject, whole string, caps [][2]int) {
 	for i := 0; i < len(repl); i++ {
 		c := repl[i]
 		if c != '%' {
@@ -367,13 +371,21 @@ func expandRepl(repl, whole string, caps []Value) string {
 			sb.WriteString(whole)
 		case d >= '1' && d <= '9':
 			n := int(d - '0')
+			if n == 1 && len(caps) == 0 {
+				sb.WriteString(whole)
+				continue
+			}
 			if n > len(caps) {
 				Errorf("invalid capture index %%%d in replacement string", n)
 			}
-			sb.WriteString(ToString(caps[n-1]))
+			c := caps[n-1]
+			if c[0] < 0 {
+				sb.WriteString(NumToStr(float64(c[1] + 1)))
+			} else {
+				sb.WriteString(subject[c[0]:c[1]])
+			}
 		default:
 			ErrorString("invalid use of '%' in replacement string")
 		}
 	}
-	return sb.String()
 }

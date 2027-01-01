@@ -32,10 +32,10 @@ func TestURLQuery(t *testing.T) {
 	params.Set(String("b"), Number(2))
 	params.Set(String("a"), String("x y"))
 	params.Set(String("flag"), True)
-	params.Set(String("list"), libStdList(String("1"), Number(2)))
-	params.Set(String("skip"), Nil)
+	params.Set(String("list +"), libStdList(String("1"), Number(2)))
+	params.Set(String("skip"), TableVal(NewTable()))
 
-	libStdStr(t, libStdCall(t, e, "url", "query", TableVal(params)), "a=x+y&b=2&flag=true&list=1&list=2")
+	libStdStr(t, libStdCall(t, e, "url", "query", TableVal(params)), "a=x+y&b=2&flag=true&list+%2B=1&list+%2B=2")
 	// The empty table produces no pairs.
 	libStdStr(t, libStdCall(t, e, "url", "query", TableVal(NewTable())), "")
 

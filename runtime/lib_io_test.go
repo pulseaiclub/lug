@@ -1,7 +1,9 @@
 package runtime
 
 import (
+	"bufio"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -214,6 +216,28 @@ func TestIOReadFormats(t *testing.T) {
 	libStdNum(t, ioTestMethod(t, e, f, "read", String("n"))[0], 42)
 	libStdStr(t, ioTestMethod(t, e, f, "read", String("l"))[0], "")
 	ioTestMethod(t, e, f, "close")
+}
+
+func TestIOReadNumberPreservesUnreadBytes(t *testing.T) {
+	for _, tc := range []struct {
+		input, rest string
+		number      Value
+	}{
+		{" \t-12.5e+2 rest", " rest", Number(-1250)},
+		{"0x1p-2!", "!", Number(0.25)},
+		{" 12tail", "tail", Number(12)},
+		{" \tword", " \tword", Nil},
+		{strings.Repeat("0", 255) + "2", "", Number(2)},
+	} {
+		lf := luaFile{reader: bufio.NewReader(strings.NewReader(tc.input))}
+		got, ok := lf.ioReadNumber()
+		if ok == tc.number.IsNil() || !RawEqual(got, tc.number) {
+			t.Errorf("read number from %q = %v, %v; want %v", tc.input, got, ok, tc.number)
+		}
+		if rest, err := io.ReadAll(lf.reader); err != nil || string(rest) != tc.rest {
+			t.Errorf("unread bytes = %q, %v; want %q", rest, err, tc.rest)
+		}
+	}
 }
 
 func TestIOLines(t *testing.T) {

@@ -5,6 +5,18 @@ import (
 	"testing"
 )
 
+func TestUnpackSmallFieldsFromLargePacket(t *testing.T) {
+	fields := "\x03a\x00bcd\x00"
+	packet := fields + strings.Repeat("x", 1<<17)
+	out := strUnpack(nil, []Value{String("s1z"), String(packet)})
+	if len(out) != 3 {
+		t.Fatalf("unpack returned %d results, want 3", len(out))
+	}
+	packWantStr(t, out[0], "a\x00b")
+	packWantStr(t, out[1], "cd")
+	libStdNum(t, out[2], float64(len(fields)+1))
+}
+
 // packWantStr asserts a byte-exact string result, printing both sides
 // quoted so control bytes stay visible.
 func packWantStr(t *testing.T, got Value, want string) {

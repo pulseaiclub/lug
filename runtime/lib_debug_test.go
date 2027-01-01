@@ -58,6 +58,16 @@ func TestDebugTracebackMessageAndLevel(t *testing.T) {
 	libStdErr(t, "level out of range", func() { _ = libStdCall(t, e, "debug", "traceback", Nil, Number(1.5)) })
 }
 
+func TestDebugTracebackAfterPop(t *testing.T) {
+	e := NewWithLibraries(DebugLibrary)
+	e.PushChunk("@main.lua")
+	token := e.PushFrameToken("@old.lua", "old")
+	e.PopFrameToken(token)
+	e.PushFrame("=anon", "")
+	e.PopFrame()
+	libStdStr(t, libStdCall(t, e, "debug", "traceback"), "stack traceback:\n\tmain.lua: in main chunk")
+}
+
 func TestDebugTracebackEmpty(t *testing.T) {
 	e := NewWithLibraries(installDebug)
 	libStdStr(t, libStdCall(t, e, "debug", "traceback"), "stack traceback:")

@@ -83,6 +83,7 @@ func (e *Env) popFrameFrom(st *[]traceFrame) {
 	e.framesMu.Lock()
 	defer e.framesMu.Unlock()
 	if n := len(*st); n > 0 {
+		(*st)[n-1] = traceFrame{}
 		*st = (*st)[:n-1]
 	}
 }
@@ -92,18 +93,20 @@ func (e *Env) popFrame() {
 	defer e.framesMu.Unlock()
 	st := e.frameStack()
 	if n := len(*st); n > 0 {
+		(*st)[n-1] = traceFrame{}
 		*st = (*st)[:n-1]
 	}
 }
 
-// framesSnapshot copies the running call chain for reporting.
-func (e *Env) framesSnapshot() []traceFrame {
+// framesSnapshot copies the running call chain, excluding the newest skip frames.
+func (e *Env) framesSnapshot(skip int64) []traceFrame {
 	e.framesMu.Lock()
 	defer e.framesMu.Unlock()
-	st := e.frameStack()
-	out := make([]traceFrame, len(*st))
-	copy(out, *st)
-	return out
+	st := *e.frameStack()
+	if skip >= int64(len(st)) {
+		return nil
+	}
+	return append([]traceFrame(nil), st[:len(st)-int(skip)]...)
 }
 
 // PushFrame records an interpreted function call: srcName is the chunk the

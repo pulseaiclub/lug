@@ -46,7 +46,9 @@ func TestJSONEncodeTables(t *testing.T) {
 	// String keys keep their insertion order, so output is reproducible.
 	obj := NewTable()
 	obj.Set(String("b"), Number(2))
+	obj.Set(String("removed"), Number(3))
 	obj.Set(String("a"), Number(1))
+	obj.Set(String("removed"), Nil)
 	libStdStr(t, libStdCall(t, e, "json", "encode", TableVal(obj)), `{"b":2,"a":1}`)
 
 	// Nested tables and arrays.

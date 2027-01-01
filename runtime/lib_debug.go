@@ -37,14 +37,7 @@ func debugTraceback(env *Env, args []Value) []Value {
 	// The report runs from the top of the chain (the running function) down
 	// to the main chunk, like Lua's; level drops that many frames from the
 	// top, 1 being the default.
-	frames := env.framesSnapshot()
-	if skip := int(level - 1); skip > 0 {
-		if skip >= len(frames) {
-			frames = nil
-		} else {
-			frames = frames[:len(frames)-skip]
-		}
-	}
+	frames := env.framesSnapshot(max(0, level-1))
 
 	var b strings.Builder
 	if msg.IsString() {
@@ -54,44 +47,40 @@ func debugTraceback(env *Env, args []Value) []Value {
 	b.WriteString("stack traceback:")
 	for i := len(frames) - 1; i >= 0; i-- {
 		b.WriteString("\n\t")
-		b.WriteString(traceFrameText(frames[i], i == 0))
+		writeTraceFrame(&b, frames[i], i == 0)
 	}
 	return []Value{String(b.String())}
 }
 
-// traceFrameText renders one traceback line, matching Lua's shape:
-// "chunk:line: in function 'name'" for functions, "chunk: in main chunk"
-// for the chain's chunk.
-func traceFrameText(fr traceFrame, last bool) string {
+// writeTraceFrame appends one Lua traceback line to the report.
+func writeTraceFrame(b *strings.Builder, fr traceFrame, last bool) {
 	loc := showChunkName(fr.src)
+	b.WriteString(loc)
 	if fr.line > 0 {
 		if loc != "" {
-			loc += ":"
+			b.WriteByte(':')
 		}
-		loc += strconv.Itoa(fr.line)
+		var scratch [20]byte
+		b.Write(strconv.AppendInt(scratch[:0], int64(fr.line), 10))
 	}
-	if fr.chunk {
-		if loc == "" {
-			return "in chunk"
+	hasLoc := loc != "" || fr.line > 0
+	if hasLoc {
+		b.WriteString(": ")
+	}
+	switch {
+	case fr.chunk:
+		if last && hasLoc {
+			b.WriteString("in main chunk")
+		} else {
+			b.WriteString("in chunk")
 		}
-		if last {
-			return loc + ": in main chunk"
-		}
-		return loc + ": in chunk"
+	case fr.name == "":
+		b.WriteString("in function <anonymous>")
+	default:
+		b.WriteString("in function '")
+		b.WriteString(fr.name)
+		b.WriteByte('\'')
 	}
-	name := fr.name
-	if name == "" {
-		// Anonymous: Lua points at the definition site; we know at most the
-		// call site.
-		if loc == "" {
-			return "in function <anonymous>"
-		}
-		return loc + ": in function <anonymous>"
-	}
-	if loc != "" {
-		return loc + ": in function '" + name + "'"
-	}
-	return "in function '" + name + "'"
 }
 
 // showChunkName renders a chunk name for messages, dropping the "@file" and

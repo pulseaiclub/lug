@@ -361,18 +361,16 @@ func strUnpack(env *Env, args []Value) []Value {
 			if n > uint64(len(s)-p) {
 				ErrorString("data string too short")
 			}
-			out = append(out, String(s[p:p+int(n)]))
+			out = append(out, unpackString(s, p, int(n)))
 			p += int(n)
 		case 'z':
-			start := p
-			for p < len(s) && s[p] != 0 {
-				p++
-			}
-			if p >= len(s) {
+			packNeed(s, p, 1)
+			n := strings.IndexByte(s[p:], 0)
+			if n < 0 {
 				ErrorString("data string too short")
 			}
-			out = append(out, String(s[start:p]))
-			p++
+			out = append(out, unpackString(s, p, n))
+			p += n + 1
 		default: // integer items
 			packNeed(s, p, o.size)
 			u := packReadUint(s, p, o.size, st.little)
@@ -384,4 +382,14 @@ func strUnpack(env *Env, args []Value) []Value {
 		}
 	}
 	return append(out, Int(int64(p)+1))
+}
+
+func unpackString(packet string, start, size int) Value {
+	field := packet[start : start+size]
+	// Detach tiny fields so keeping one does not pin a large packet. Leave
+	// small packets and fields that occupy a substantial fraction zero-copy.
+	if len(packet) >= 64<<10 && size <= len(packet)/16 {
+		field = strings.Clone(field)
+	}
+	return String(field)
 }
