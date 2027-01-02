@@ -40,6 +40,32 @@ func (m *Manager) resolve(ctx context.Context, roots []rootSource, lock *Lockfil
 	visit = func(req Req, direct *rootSource) (string, error) {
 		var node *resolved
 		if direct != nil {
+			// An installed package whose lockfile entry pins this Git source
+			// to the same tag is reused without fetching.
+			if entry, version := m.reusableGitEntry(lock, direct); entry != nil {
+				if existing, ok := graph[entry.Name]; ok {
+					if err := checkConflict(existing, req); err != nil {
+						return "", err
+					}
+					return entry.Name, nil
+				}
+				node = &resolved{req: req, name: entry.Name, version: version, source: direct.url, reused: true}
+				graph[entry.Name] = node
+				for _, dep := range entry.Dependencies {
+					node.deps = append(node.deps, Req{Name: dep})
+				}
+			}
+			if node != nil {
+				for _, dep := range node.deps {
+					depName, err := visit(dep, nil)
+					if err != nil {
+						return "", err
+					}
+					node.depNames = append(node.depNames, depName)
+				}
+				order = append(order, node.name)
+				return node.name, nil
+			}
 			// A source root: its identity comes from the rockspec inside,
 			// so fetch it before deduplicating.
 			spec, err := m.fetchDirectSpec(ctx, direct)
@@ -165,10 +191,47 @@ func (m *Manager) resolve(ctx context.Context, roots []rootSource, lock *Lockfil
 	return graph, order, nil
 }
 
+// reusableGitEntry returns the lockfile entry (with its parsed version) that
+// a direct Git source can reuse without fetching: the entry must be an
+// installed Git source recorded from the same URL and tag, with a hash, its
+// installed tree must still be present and sane, and its version must
+// satisfy the request. Only tags are stable cache keys — branches and
+// unpinned sources may have changed since the last add, so they are always
+// fetched.
+func (m *Manager) reusableGitEntry(lock *Lockfile, direct *rootSource) (*LockedPackage, Version) {
+	if direct.ref == "" || direct.refIsBranch {
+		return nil, Version{}
+	}
+	for _, entry := range lock.Dependencies {
+		if entry.SourceType != "git" || entry.Source != direct.url || entry.Ref != direct.ref || entry.Hash == "" ||
+			(direct.hasReq && (direct.req.Name != entry.Name || !lockedMatches(entry, direct.req))) {
+			continue
+		}
+		path, err := validatePackagePath(m.Root, entry.Name, entry.Version)
+		if err != nil {
+			break
+		}
+		if err := rejectSymlinkPath(m.Root, filepath.Join(path, "src")); err != nil || !dirExists(filepath.Join(path, "src")) {
+			break
+		}
+		v, ok := ParseVersion(entry.Version)
+		if !ok {
+			break
+		}
+		return entry, v
+	}
+	return nil, Version{}
+}
+
+func lockedMatches(entry *LockedPackage, req Req) bool {
+	v, ok := ParseVersion(entry.Version)
+	return ok && req.Matches(v)
+}
+
 // checkConflict verifies that an already-resolved node also satisfies the new
 // request; otherwise two roots demand incompatible versions of one package.
 func checkConflict(node *resolved, req Req) error {
-	if node.reused && !req.Matches(node.version) {
+	if node.reused && len(req.Constraints) > 0 && !req.Matches(node.version) {
 		return fmt.Errorf("package %s %s is installed, which does not satisfy %q; run pkg.remove(%q) first",
 			node.name, node.version.Raw, req.String(), node.name)
 	}
