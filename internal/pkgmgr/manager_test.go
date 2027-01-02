@@ -159,10 +159,73 @@ func TestAddFromGitSource(t *testing.T) {
 		t.Errorf("path patterns = %v", patterns)
 	}
 
-	// A second add reuses the installation and clones nothing.
+	// A pinned add must reuse the installed copy even when its source is offline.
+	if err := os.Rename(filepath.Join(repo, ".git"), filepath.Join(repo, "git-offline")); err != nil {
+		t.Fatal(err)
+	}
 	added = mustAdd(t, m, AddOptions{URL: repo, Tag: "v1.1.0-1"})
 	if len(added) != 1 || !added[0].Entrypoint {
 		t.Fatalf("reuse resolved %v", added)
+	}
+}
+
+func TestPinnedGitSourceRefreshesWhenMissing(t *testing.T) {
+	repo := pluginRepo(t, "hellopkg", "1.1.0-1", []string{"lug >= 0.1"}, nil)
+	m, root := newTestManager(t)
+	mustAdd(t, m, AddOptions{URL: repo, Tag: "v1.1.0-1"})
+	installed := filepath.Join(root, "hellopkg", "1.1.0-1")
+	if err := os.RemoveAll(installed); err != nil {
+		t.Fatal(err)
+	}
+	mustAdd(t, m, AddOptions{URL: repo, Tag: "v1.1.0-1"})
+	if _, err := os.Stat(filepath.Join(installed, "src", "hellopkg", "init.lua")); err != nil {
+		t.Fatalf("missing module after reinstall: %v", err)
+	}
+}
+
+func TestPinnedGitSourceRejectsLinkedSrc(t *testing.T) {
+	repo := pluginRepo(t, "hellopkg", "1.1.0-1", []string{"lug >= 0.1"}, nil)
+	m, root := newTestManager(t)
+	mustAdd(t, m, AddOptions{URL: repo, Tag: "v1.1.0-1"})
+	installed := filepath.Join(root, "hellopkg", "1.1.0-1")
+	if err := os.RemoveAll(filepath.Join(installed, "src")); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(installed, "src")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	mustAdd(t, m, AddOptions{URL: repo, Tag: "v1.1.0-1"})
+	info, err := os.Lstat(filepath.Join(installed, "src"))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("linked tree was not replaced: %v, %v", info, err)
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatalf("outside tree was modified: %v, %v", entries, err)
+	}
+}
+
+func TestDifferentPinnedGitTagDoesNotReuse(t *testing.T) {
+	repo := pluginRepo(t, "hellopkg", "1.1.0-1", []string{"lug >= 0.1"}, nil)
+	m, _ := newTestManager(t)
+	mustAdd(t, m, AddOptions{URL: repo, Tag: "v1.1.0-1"})
+	if err := os.Rename(filepath.Join(repo, ".git"), filepath.Join(repo, "git-offline")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Add(context.Background(), AddOptions{URL: repo, Tag: "other-tag"}); err == nil {
+		t.Fatal("a different tag must consult the source")
+	}
+}
+
+func TestBranchGitSourceDoesNotReuse(t *testing.T) {
+	repo := pluginRepo(t, "hellopkg", "1.1.0-1", []string{"lug >= 0.1"}, nil)
+	m, _ := newTestManager(t)
+	mustAdd(t, m, AddOptions{URL: repo, Branch: "main"})
+	if err := os.Rename(filepath.Join(repo, ".git"), filepath.Join(repo, "git-offline")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Add(context.Background(), AddOptions{URL: repo, Branch: "main"}); err == nil {
+		t.Fatal("a branch must consult the source")
 	}
 }
 

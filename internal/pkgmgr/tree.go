@@ -26,6 +26,7 @@ type LockedPackage struct {
 	Entrypoint   bool     `json:"entrypoint"`           // explicitly added, not a transitive dependency
 	SourceType   string   `json:"source_type"`          // "rock", "rockspec", "url" or "git"
 	Source       string   `json:"source"`               // the rock/rockspec/archive URL, or the git URL
+	Ref          string   `json:"ref,omitempty"`        // requested git tag, matched to reuse the installed copy; empty for branches and older lockfiles
 	Hash         string   `json:"hash,omitempty"`       // sha256-... of the downloaded bytes, or a git commit
 	Dependencies []string `json:"dependencies"`         // names of the packages it needs (sans lua)
 }

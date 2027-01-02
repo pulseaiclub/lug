@@ -165,6 +165,11 @@ func (m *Manager) Add(ctx context.Context, opts AddOptions) ([]LockedPackage, er
 		if deps == nil {
 			deps = []string{}
 		}
+		// Only tags are treated as stable cache keys; branches must be fetched again.
+		ref := node.ref
+		if node.refIsBranch {
+			ref = ""
+		}
 		entry := &LockedPackage{
 			Name:         node.name,
 			Version:      node.version.Raw,
@@ -172,6 +177,7 @@ func (m *Manager) Add(ctx context.Context, opts AddOptions) ([]LockedPackage, er
 			Entrypoint:   rootNames[name],
 			SourceType:   node.sourceType,
 			Source:       node.source,
+			Ref:          ref,
 			Hash:         hash,
 			Dependencies: deps,
 		}
